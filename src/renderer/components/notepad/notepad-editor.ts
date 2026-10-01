@@ -139,13 +139,6 @@ export function createNotepadEditor(
   // to a large JSON document.
   forceInitialViewportTokenization(editor);
 
-  // Re-assert the theme and keep bracket-pair colorization disabled after the
-  // first render; Monaco can re-enable colorization internally on create.
-  requestAnimationFrame(() => {
-    updateMonacoTheme();
-    editor.updateOptions({ bracketPairColorization: { enabled: false } });
-  });
-
   editor.onDidChangeModelContent(() => {
     callbacks.onContentChange(editor.getValue());
   });
@@ -165,10 +158,14 @@ export function createNotepadEditor(
   });
 
   // Theme changes from the rest of the app.
-  document.addEventListener('theme-changed', () => {
+  const onThemeChange = () => {
     updateMonacoTheme();
     editor.updateOptions({ bracketPairColorization: { enabled: false } });
-  });
+  };
+  document.addEventListener('theme-changed', onThemeChange);
+  editor.onDidDispose(() =>
+    document.removeEventListener('theme-changed', onThemeChange)
+  );
 
   return editor;
 }

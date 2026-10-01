@@ -27,7 +27,8 @@ const VIEWPORT_MARGIN = 8;
  * element — repeated calls on the same element are ignored.
  */
 export function attachThemedSelect(
-  select: HTMLSelectElement
+  select: HTMLSelectElement,
+  options: { searchable?: boolean; searchPlaceholder?: string } = {}
 ): ThemedSelectController {
   if (ATTACHED.has(select)) {
     return { destroy: () => undefined };
@@ -37,6 +38,9 @@ export function attachThemedSelect(
   let menu: HTMLDivElement | null = null;
   let optionEls: HTMLOptionElement[] = [];
   let highlightedIndex = -1;
+  let query = '';
+  const matches = (opt: HTMLOptionElement): boolean =>
+    (opt.textContent || opt.value).toLocaleLowerCase().includes(query);
 
   select.setAttribute('aria-haspopup', 'listbox');
   select.setAttribute('aria-expanded', 'false');
@@ -54,6 +58,28 @@ export function attachThemedSelect(
     // Inherit the trigger's font so mono verbs (GET/POST) stay mono while
     // regular selects (environments) use the default UI font.
     m.style.fontFamily = getComputedStyle(select).fontFamily;
+
+    let search: HTMLInputElement | undefined;
+    if (options.searchable) {
+      search = document.createElement('input');
+      search.type = 'search';
+      search.className = 'themed-select-search';
+      search.placeholder = options.searchPlaceholder || 'Search…';
+      search.setAttribute('aria-label', search.placeholder);
+      search.addEventListener('input', () => {
+        query = search!.value.trim().toLocaleLowerCase();
+        m.querySelectorAll<HTMLElement>('.themed-select-option').forEach(
+          (item, i) => {
+            item.hidden = !matches(optionEls[i]);
+          }
+        );
+        setHighlight(
+          optionEls.findIndex((opt) => !opt.disabled && matches(opt))
+        );
+      });
+      search.addEventListener('keydown', onKeyDown);
+      m.appendChild(search);
+    }
 
     optionEls.forEach((opt, i) => {
       const item = document.createElement('div');
@@ -96,9 +122,11 @@ export function attachThemedSelect(
     scrollHighlightedIntoView();
 
     select.setAttribute('aria-expanded', 'true');
+    search?.focus();
     // Defer so the click/keypress that opened the menu doesn't immediately
     // trigger the outside handler and close it.
     setTimeout(() => {
+      if (menu !== m) return;
       document.addEventListener('mousedown', onOutside, true);
       window.addEventListener('scroll', onReflowClose, true);
       window.addEventListener('resize', onReflowClose, true);
@@ -111,6 +139,7 @@ export function attachThemedSelect(
     menu = null;
     optionEls = [];
     highlightedIndex = -1;
+    query = '';
     select.setAttribute('aria-expanded', 'false');
     document.removeEventListener('mousedown', onOutside, true);
     window.removeEventListener('scroll', onReflowClose, true);
@@ -150,8 +179,9 @@ export function attachThemedSelect(
     let i = highlightedIndex;
     for (let step = 0; step < count; step++) {
       i = (i + delta + count) % count;
-      if (!optionEls[i].disabled) break;
+      if (!optionEls[i].disabled && matches(optionEls[i])) break;
     }
+    if (optionEls[i].disabled || !matches(optionEls[i])) return;
     setHighlight(i);
     scrollHighlightedIntoView();
   }
@@ -220,6 +250,7 @@ export function attachThemedSelect(
           break;
         case 'Enter':
         case ' ':
+          if (e.key === ' ' && e.target instanceof HTMLInputElement) return;
           e.preventDefault();
           if (highlightedIndex >= 0) choose(highlightedIndex);
           break;
@@ -227,6 +258,7 @@ export function attachThemedSelect(
           e.preventDefault();
           e.stopPropagation();
           close();
+          select.focus();
           break;
         case 'Tab':
           close();

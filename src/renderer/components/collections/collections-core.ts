@@ -124,6 +124,28 @@ export class CollectionsCore {
   }
 
   private setupKeyboardShortcuts(): void {
+    // Only intercept collections Find in capture phase, before Monaco's hidden
+    // textarea can consume it after a request load moved focus there.
+    document.addEventListener(
+      'keydown',
+      (e) => {
+        if (!document.getElementById('api-tab')?.classList.contains('active'))
+          return;
+        if (
+          this.collectionsPanelActive &&
+          (e.ctrlKey || e.metaKey) &&
+          e.key.toLowerCase() === 'f' &&
+          !e.shiftKey &&
+          !e.altKey
+        ) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          this.handleFindShortcut();
+        }
+      },
+      true
+    );
+
     document.addEventListener('keydown', (e) => {
       const apiTab = document.getElementById('api-tab');
       if (!apiTab?.classList.contains('active')) {

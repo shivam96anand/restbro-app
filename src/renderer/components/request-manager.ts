@@ -1,3 +1,5 @@
+import { clearGeneratedToken } from './environments/environment-tokens';
+import { sameAuth } from './request/request-auth-update';
 import {
   ApiRequest,
   KeyValuePair,
@@ -37,6 +39,7 @@ export class RequestManager {
   private readonly REQUEST_CACHE_TTL = 5000; // Cache request state for 5 seconds
   private readonly REQUEST_CACHE_MAX = 50; // LRU bound to keep memory in check
   private currentTabId?: string;
+  private requestLoadVersion = 0;
   private currentCollectionId?: string;
   private currentMode: RequestMode = 'rest';
   private currentRestDraft: ApiRequest | null = null;
@@ -109,6 +112,28 @@ export class RequestManager {
       void this.loadRequest(activeTab);
     });
 
+    document.addEventListener('request-updated', (event: Event) => {
+      const { request, requestMode } = (event as CustomEvent).detail;
+      const current = this.dataManager.getCurrentRequest();
+      if (
+        !current ||
+        current.id !== request?.id ||
+        (requestMode && requestMode !== this.currentMode) ||
+        sameAuth(current.auth, request.auth)
+      )
+        return;
+
+      const updated = this.cloneRequest({ ...current, auth: request.auth });
+      this.dataManager.setCurrentRequest(updated);
+      this.currentRestDraft = this.cloneRequest(updated);
+      this.editorsManager.loadAuth(
+        updated.auth ?? { type: 'none', config: {} },
+        this.currentCollectionId,
+        updated.id
+      );
+      this.refreshCacheForActiveTab();
+    });
+
     document.addEventListener('active-details-tab-changed', (e: Event) => {
       const customEvent = e as CustomEvent;
       const activeDetailsTab = customEvent.detail.activeDetailsTab;
@@ -116,6 +141,13 @@ export class RequestManager {
         this.lastRestDetailsTab = activeDetailsTab;
       }
       this.updateSoapControlsVisibility(activeDetailsTab);
+    });
+
+    document.addEventListener('environment-tokens-invalidated', () => {
+      this.currentRestDraft =
+        clearGeneratedToken(this.currentRestDraft ?? undefined) ?? null;
+      this.invalidateStoreCache();
+      this.invalidateRequestStateCache();
     });
 
     // Invalidate cache when environments or collections change
@@ -230,6 +262,7 @@ export class RequestManager {
     request: ApiRequest,
     activeDetailsTab: string
   ): Promise<void> {
+    const loadVersion = ++this.requestLoadVersion;
     this.currentMode = mode;
     this.dataManager.setRequestMode(mode);
 
@@ -243,6 +276,7 @@ export class RequestManager {
       cachedState?.variableContext ||
       (await this.loadVariableContext(this.currentCollectionId));
 
+    if (loadVersion !== this.requestLoadVersion) return;
     this.applyTransitionAnimation();
     this.renderRequestUI(
       requestForMode,
@@ -265,11 +299,12 @@ export class RequestManager {
 
     if (mode === 'soap') {
       setTimeout(() => {
-        this.editorsManager.focusBodyEditor();
+        if (loadVersion === this.requestLoadVersion)
+          this.editorsManager.focusBodyEditor();
       }, REQUEST_DETAILS_TRANSITION_MS);
     } else {
       setTimeout(() => {
-        this.restoreRestFocus();
+        if (loadVersion === this.requestLoadVersion) this.restoreRestFocus();
       }, REQUEST_DETAILS_TRANSITION_MS);
     }
   }
@@ -400,8 +435,9 @@ export class RequestManager {
   }
 
   private async loadRequest(activeTab: RequestTab | null): Promise<void> {
+    const loadVersion = ++this.requestLoadVersion;
     const tabId = activeTab?.id || null;
-    const request = activeTab?.request || null;
+    let request = activeTab?.request || null;
 
     this.currentTabId = tabId || undefined;
     this.currentCollectionId = activeTab?.collectionId;
@@ -449,6 +485,9 @@ export class RequestManager {
     const variableContext = await this.loadVariableContext(
       activeTab?.collectionId
     );
+    if (loadVersion !== this.requestLoadVersion) return;
+    request = this.dataManager.getCurrentRequest();
+    if (!request) return;
     const mode = activeTab?.requestMode || 'rest';
     const detailsTab = this.resolveDetailsTab(
       mode,
@@ -515,7 +554,8 @@ export class RequestManager {
       this.editorsManager.clearCerts();
       this.editorsManager.loadAuth(
         normalizedRequest.auth ?? { type: 'none', config: {} },
-        collectionId
+        collectionId,
+        normalizedRequest.id
       );
     }
 
@@ -1016,6 +1056,7 @@ export class RequestManager {
    * Refresh variable context for current request when environment or globals change
    */
   private async refreshCurrentVariableContext(): Promise<void> {
+    const loadVersion = this.requestLoadVersion;
     let collectionId: string | undefined;
     if (this.currentTabId) {
       const cachedState = this.requestStateCache.get(this.currentTabId);
@@ -1023,6 +1064,7 @@ export class RequestManager {
     }
 
     const variableContext = await this.loadVariableContext(collectionId);
+    if (loadVersion !== this.requestLoadVersion) return;
 
     this.editorsManager.setVariableContext(
       variableContext.activeEnvironment,

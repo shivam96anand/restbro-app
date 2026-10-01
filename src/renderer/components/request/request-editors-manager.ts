@@ -1,4 +1,9 @@
-import { ApiRequest, KeyValuePair, SoapCerts } from '../../../shared/types';
+import {
+  ApiRequest,
+  KeyValuePair,
+  SoapCerts,
+  FormDataField,
+} from '../../../shared/types';
 import { RequestEditorsConfig, EditorType } from '../../types/request-types';
 import { RequestEditorFactory } from './editors/RequestEditorFactory';
 import { RequestEditorState } from './editors/RequestEditorState';
@@ -217,6 +222,7 @@ export class RequestEditorsManager {
     content: any;
     format?: string;
     contentType?: string;
+    formDataFields?: FormDataField[];
   }): void {
     if (this.bodyEditor) {
       this.bodyEditor.setBody({
@@ -224,6 +230,7 @@ export class RequestEditorsManager {
         content: body.content,
         format: body.format as any,
         contentType: body.contentType,
+        formDataFields: body.formDataFields,
       });
     }
   }
@@ -381,6 +388,7 @@ export class RequestEditorsManager {
     content: string;
     format?: string;
     contentType?: string;
+    formDataFields?: FormDataField[];
   }): void {
     this.setContent(body);
   }
@@ -392,9 +400,10 @@ export class RequestEditorsManager {
 
   loadAuth(
     auth: { type: string; config: Record<string, string> },
-    collectionId?: string
+    collectionId?: string,
+    requestId?: string
   ): void {
-    this.authConfigManager.load(auth, collectionId);
+    this.authConfigManager.load(auth, collectionId, requestId);
   }
 
   setupCertsEditor(): void {
@@ -481,18 +490,24 @@ export class RequestEditorsManager {
     return this.authConfigManager.isOAuthTokenExpired(auth);
   }
 
-  async autoRefreshOAuthToken(auth: {
-    type: string;
-    config: Record<string, string>;
-  }): Promise<{ type: string; config: Record<string, string> } | null> {
-    return this.authConfigManager.autoRefreshOAuthToken(auth);
+  async autoRefreshOAuthToken(
+    auth: {
+      type: string;
+      config: Record<string, string>;
+    },
+    collectionId?: string
+  ): Promise<{ type: string; config: Record<string, string> } | null> {
+    return this.authConfigManager.autoRefreshOAuthToken(auth, collectionId);
   }
 
-  async autoGetOAuthToken(auth: {
-    type: string;
-    config: Record<string, string>;
-  }): Promise<{ type: string; config: Record<string, string> } | null> {
-    return this.authConfigManager.autoGetOAuthToken(auth);
+  async autoGetOAuthToken(
+    auth: {
+      type: string;
+      config: Record<string, string>;
+    },
+    collectionId?: string
+  ): Promise<{ type: string; config: Record<string, string> } | null> {
+    return this.authConfigManager.autoGetOAuthToken(auth, collectionId);
   }
 
   updateOAuthStatus(

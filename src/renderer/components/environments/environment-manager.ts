@@ -4,6 +4,7 @@ import { EnvironmentDialogResult } from './environment-drafts';
 
 import { iconHtml } from '../../utils/icons';
 import { attachThemedSelect } from '../../utils/themed-select';
+import { invalidateEnvironmentTokens } from './environment-tokens';
 
 export class EnvironmentManager {
   private environments: Environment[] = [];
@@ -140,7 +141,7 @@ export class EnvironmentManager {
 
     select.addEventListener('change', async () => {
       const selectedId = select.value === '' ? undefined : select.value;
-      this.setActiveEnvironment(selectedId);
+      this.setActiveEnvironment(selectedId, true);
       await this.saveState();
       // Notify other components that the environment changed (after save completes)
       document.dispatchEvent(new CustomEvent('environment-changed'));
@@ -151,7 +152,10 @@ export class EnvironmentManager {
     container.appendChild(manageBtn);
 
     // Replace the native (OS-themed) option popup with a themed dropdown.
-    attachThemedSelect(select);
+    attachThemedSelect(select, {
+      searchable: true,
+      searchPlaceholder: 'Search environments…',
+    });
 
     // Append to header-left section
     headerLeft.appendChild(container);
@@ -166,9 +170,6 @@ export class EnvironmentManager {
       'environment-dropdown'
     ) as HTMLSelectElement;
     if (!select) return;
-
-    // Save current selection
-    const currentValue = select.value;
 
     // Clear options
     select.innerHTML = '';
@@ -190,8 +191,6 @@ export class EnvironmentManager {
     // Restore selection
     if (this.activeEnvironmentId) {
       select.value = this.activeEnvironmentId;
-    } else if (currentValue) {
-      select.value = currentValue;
     } else {
       select.value = '';
     }
@@ -206,8 +205,10 @@ export class EnvironmentManager {
     return this.environments;
   }
 
-  setActiveEnvironment(environmentId?: string): void {
+  setActiveEnvironment(environmentId?: string, invalidateTokens = false): void {
+    const changed = this.activeEnvironmentId !== environmentId;
     this.activeEnvironmentId = environmentId;
+    if (changed && invalidateTokens) invalidateEnvironmentTokens();
     this.renderSwitcher();
   }
 
@@ -263,7 +264,7 @@ export class EnvironmentManager {
     this.environments = this.environments.filter((e) => !removed.has(e.id));
 
     if (this.activeEnvironmentId && removed.has(this.activeEnvironmentId)) {
-      this.activeEnvironmentId = undefined;
+      this.setActiveEnvironment(undefined, true);
     }
 
     this.renderSwitcher();
@@ -276,7 +277,7 @@ export class EnvironmentManager {
     result: EnvironmentDialogResult
   ): Promise<void> {
     this.setEnvironments(result.environments);
-    this.setActiveEnvironment(result.activeEnvironmentId);
+    this.setActiveEnvironment(result.activeEnvironmentId, true);
     await this.saveState(result.globals);
     // Notify other components that environments/variables changed
     // This refreshes variable context for autocomplete and highlighting

@@ -27,6 +27,33 @@ describe('NotepadStore', () => {
     delete (window as any).restbro;
   });
 
+  it('closes onto the right neighbour, then the left neighbour at the end', () => {
+    const a = store.createTab({ title: 'A' });
+    const b = store.createTab({ title: 'B' });
+    const c = store.createTab({ title: 'C' });
+    const d = store.createTab({ title: 'D' });
+    store.setActiveTab(c.id);
+    store.closeTab(c.id);
+    expect(store.getActiveTab()?.id).toBe(d.id);
+    store.closeTab(d.id);
+    expect(store.getActiveTab()?.id).toBe(b.id);
+    store.closeTab(a.id);
+    expect(store.getActiveTab()?.id).toBe(b.id);
+  });
+
+  it('persists an explicit language selection through hydration', async () => {
+    const tab = store.createTab({ content: '{"a":1}' });
+    store.updateTab(tab.id, {
+      language: 'plaintext',
+      languageManuallySelected: true,
+    });
+    await store.hydrate({ notepad: structuredClone(store.getState()) });
+    expect(store.getActiveTab()).toMatchObject({
+      language: 'plaintext',
+      languageManuallySelected: true,
+    });
+  });
+
   describe('getState', () => {
     it('returns default state initially', () => {
       const state = store.getState();
@@ -371,6 +398,19 @@ describe('NotepadStore', () => {
       expect(store.getTabsForPane(0).map((t) => t.id)).toEqual([b.id]);
       expect(store.getTabsForPane(1).map((t) => t.id)).toEqual([a.id]);
       expect(store.getFocusedPaneId()).toBe(1);
+    });
+
+    it('chooses a neighbour in the closed tab’s own pane', () => {
+      store.createTab({ title: 'Left' });
+      store.createTab({ title: 'Right A' });
+      store.enableSplit();
+      const b = store.createTab({ title: 'Right B' }, 1);
+      const c = store.createTab({ title: 'Right C' }, 1);
+      store.setActiveTab(b.id, 1);
+      const left = store.getPaneActiveTabId(0);
+      store.closeTab(b.id);
+      expect(store.getPaneActiveTabId(1)).toBe(c.id);
+      expect(store.getPaneActiveTabId(0)).toBe(left);
     });
 
     it('collapses the split when a pane empties via close', () => {

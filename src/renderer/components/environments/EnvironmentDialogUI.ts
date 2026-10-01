@@ -14,6 +14,7 @@ export interface EnvironmentDialogState {
   selectedEnvId: string | null;
   workingGlobals: Globals;
   activeTab: DialogTab;
+  searchQuery?: string;
 }
 
 export class EnvironmentDialogUI {
@@ -42,11 +43,20 @@ export class EnvironmentDialogUI {
     envListHeader.appendChild(envListCount);
     envList.appendChild(envListHeader);
 
+    const search = document.createElement('input');
+    search.type = 'search';
+    search.className = 'environment-list-search';
+    search.placeholder = 'Search environments…';
+    search.setAttribute('aria-label', 'Search environments');
+    search.value = state.searchQuery ?? '';
+    envList.appendChild(search);
+
     const envListBody = document.createElement('div');
     envListBody.style.cssText = EnvironmentDialogStyles.envListBody;
 
     state.workingEnvs.forEach((env) => {
       const envItem = document.createElement('div');
+      envItem.dataset.environmentName = env.name;
       envItem.style.cssText = EnvironmentDialogStyles.getEnvItemStyle(
         state.selectedEnvId === env.id
       );
@@ -92,6 +102,30 @@ export class EnvironmentDialogUI {
     });
 
     envList.appendChild(envListBody);
+
+    const empty = document.createElement('div');
+    empty.className = 'environment-list-empty';
+    empty.textContent = 'No matching environments';
+    envList.appendChild(empty);
+    const filter = () => {
+      state.searchQuery = search.value;
+      const query = search.value.trim().toLocaleLowerCase();
+      let count = 0;
+      Array.from(envListBody.children).forEach((child) => {
+        const item = child as HTMLElement;
+        const match = (item.dataset.environmentName ?? '')
+          .toLocaleLowerCase()
+          .includes(query);
+        item.style.display = match ? '' : 'none';
+        if (match) count++;
+      });
+      envListCount.textContent = query
+        ? `${count} / ${state.workingEnvs.length}`
+        : `${count}`;
+      empty.hidden = count !== 0;
+    };
+    search.addEventListener('input', filter);
+    filter();
 
     return envList;
   }

@@ -1,0 +1,200 @@
+/** @vitest-environment jsdom */
+import { invalidateEnvironmentTokens } from '../../environments/environment-tokens';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { OAuth2Manager } from '../OAuth2Manager';
+import { AuthConfigManager } from '../AuthConfigManager';
+import { VariableResolver } from '../VariableResolver';
+import { UIHelpers } from '../UIHelpers';
+import { OAuthResult } from '../../../../shared/types';
+
+describe('OAuth editor isolation', () => {
+  const configA = {
+    clientId: 'client-A',
+    clientSecret: 'dummy-A',
+    tokenUrl: 'https://example.invalid/token',
+  };
+  const configB = {
+    clientId: 'client-B',
+    clientSecret: 'dummy-B',
+    tokenUrl: 'https://example.invalid/token',
+  };
+  let manager: OAuth2Manager;
+  let auth: AuthConfigManager;
+  let updates: ReturnType<typeof vi.fn>;
+  let helpers: UIHelpers;
+  let resolver: VariableResolver;
+  let finish: (value: OAuthResult) => void;
+  let pending: Promise<OAuthResult>;
+
+  beforeEach(() => {
+    document.body.innerHTML =
+      '<div id="auth-section"><select id="auth-type"><option value="oauth2">OAuth</option><option value="basic">Basic</option><option value="none">None</option></select><div id="auth-config"></div></div>';
+    pending = new Promise((resolve) => {
+      finish = resolve;
+    });
+    Object.assign(window, {
+      electronAPI: {
+        oauth: {
+          startFlow: vi.fn(() => pending),
+          refreshToken: vi.fn(() => pending),
+        },
+      },
+    });
+    helpers = {
+      updateOAuthStatus: vi.fn(),
+      showClearButton: vi.fn(),
+      updateTokenInfo: vi.fn(),
+      toggleOAuthStatus: vi.fn(),
+    } as unknown as UIHelpers;
+    resolver = {
+      resolveConfig: vi.fn(async (config) => config),
+    } as unknown as VariableResolver;
+    updates = vi.fn();
+    manager = new OAuth2Manager(updates, resolver, helpers);
+    auth = new AuthConfigManager(updates, manager, helpers);
+    auth.setup();
+    auth.load({ type: 'oauth2', config: configA }, 'folder-A', 'A');
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each(['get', 'refresh'])(
+    'rejects %s tokens returned after an environment switch',
+    async (operation) => {
+      const original = {
+        type: 'oauth2',
+        config: {
+          ...configA,
+          accessToken: 'dummy-old',
+          refreshToken: 'dummy-refresh',
+          expiresAt: '2000-01-01',
+        },
+      };
+      const result =
+        operation === 'get'
+          ? manager.autoGetToken(original, 'folder-A')
+          : manager.autoRefreshToken(original, 'folder-A');
+      await Promise.resolve();
+      invalidateEnvironmentTokens();
+      finish({
+        success: true,
+        data: {
+          accessToken: 'dummy-stale',
+          expiresIn: 3600,
+          tokenType: 'Bearer',
+        },
+      });
+      await expect(result).rejects.toThrow('Environment changed');
+    }
+  );
+
+  it('loads rapidly switched auth fields synchronously without pending frame writes', () => {
+    const frame = vi.spyOn(window, 'requestAnimationFrame');
+    auth.load(
+      { type: 'basic', config: { username: 'A', password: 'dummy-A' } },
+      'folder-A',
+      'A'
+    );
+    auth.load(
+      { type: 'basic', config: { username: 'B', password: 'dummy-B' } },
+      'folder-B',
+      'B'
+    );
+    expect(
+      (document.querySelector('[data-field="username"]') as HTMLInputElement)
+        .value
+    ).toBe('B');
+    expect(frame).not.toHaveBeenCalled();
+    expect(updates).not.toHaveBeenCalled();
+  });
+
+  it('routes manual Get Token to A after switching the editor to B', async () => {
+    const dispatch = vi.spyOn(document, 'dispatchEvent');
+    const operation = manager['handleGetToken']();
+    await Promise.resolve();
+    auth.load({ type: 'oauth2', config: configB }, 'folder-B', 'B');
+    vi.mocked(helpers.updateTokenInfo).mockClear();
+    finish({
+      success: true,
+      data: {
+        accessToken: 'dummy-token-A',
+        expiresIn: 3600,
+        tokenType: 'Bearer',
+      },
+    });
+    await operation;
+    const event = dispatch.mock.calls
+      .map(([e]) => e as CustomEvent)
+      .find((e) => e.type === 'request-auth-updated');
+    expect(event?.detail).toMatchObject({
+      requestId: 'A',
+      previousAuth: { config: configA },
+      auth: { config: { clientId: 'client-A', accessToken: 'dummy-token-A' } },
+    });
+    expect(updates).not.toHaveBeenCalled();
+    expect(helpers.updateTokenInfo).not.toHaveBeenCalled();
+    expect(
+      (document.querySelector('[data-field="clientId"]') as HTMLInputElement)
+        .value
+    ).toBe('client-B');
+  });
+
+  it.each(['get', 'refresh'])(
+    'background %s uses the captured folder and cannot contaminate subsequent edits',
+    async (operation) => {
+      const original = {
+        type: 'oauth2',
+        config: {
+          ...configA,
+          refreshToken: 'dummy-refresh',
+          accessToken: 'dummy-old',
+          expiresAt: '2000-01-01',
+        },
+      };
+      const result =
+        operation === 'get'
+          ? manager.autoGetToken(original, 'folder-A')
+          : manager.autoRefreshToken(original, 'folder-A');
+      auth.load({ type: 'oauth2', config: configB }, 'folder-B', 'B');
+      vi.mocked(helpers.updateTokenInfo).mockClear();
+      finish({
+        success: true,
+        data: {
+          accessToken: 'dummy-token-A',
+          expiresIn: 3600,
+          tokenType: 'Bearer',
+        },
+      });
+      await result;
+      const input = document.querySelector(
+        '[data-field="clientId"]'
+      ) as HTMLInputElement;
+      input.value = 'edited-B';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(resolver.resolveConfig).toHaveBeenCalledWith(
+        original.config,
+        'folder-A'
+      );
+      expect(updates).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          clientId: 'edited-B',
+          clientSecret: 'dummy-B',
+        })
+      );
+      expect(updates.mock.calls.at(-1)?.[0].accessToken).toBeUndefined();
+      expect(helpers.updateTokenInfo).not.toHaveBeenCalled();
+    }
+  );
+
+  it('does not show a late manual token failure on B', async () => {
+    const operation = manager['handleGetToken']();
+    await Promise.resolve();
+    auth.load({ type: 'oauth2', config: configB }, 'folder-B', 'B');
+    vi.mocked(helpers.updateOAuthStatus).mockClear();
+    finish({ success: false, error: 'Token request failed' });
+    await operation;
+    expect(helpers.updateOAuthStatus).not.toHaveBeenCalled();
+  });
+});

@@ -115,7 +115,7 @@ export class TabsEventHandler {
           updates.requestMode = 'rest';
           updates.restDraft = this.cloneRequest(updatedRequest);
         }
-        this.onUpdateActiveTab(updates, true);
+        this.onUpdateTabByRequestId(updatedRequest.id, updates, true);
       }
     });
 
@@ -141,7 +141,11 @@ export class TabsEventHandler {
       }
 
       if (Object.keys(updates).length > 0) {
-        this.onUpdateActiveTab(updates, true);
+        if (detail.request?.id) {
+          this.onUpdateTabByRequestId(detail.request.id, updates, true);
+        } else {
+          this.onUpdateActiveTab(updates, true);
+        }
       }
     });
 

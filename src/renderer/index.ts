@@ -409,12 +409,13 @@ class RestbroRenderer {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
+  // Saved request editors may be created during initialize(). Their grammars
+  // must be ready before that first model is displayed.
+  await warmUpMonacoLanguages().catch((error) => {
+    console.error('Unable to prepare body syntax highlighting:', error);
+  });
   const app = new RestbroRenderer();
   await app.initialize();
-
-  // Fetch Monaco's lazily-chunked JSON/XML grammars now, so the first request
-  // body or response is already syntax-coloured on its first paint.
-  void warmUpMonacoLanguages();
 
   // Remove loading overlay with a smooth fade
   const overlay = document.getElementById('app-loading-overlay');

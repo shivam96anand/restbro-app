@@ -33,6 +33,7 @@ export class MonacoJsonEditor {
   private findShortcutHandler?: (e: KeyboardEvent) => void;
   private errorDecorations: monaco.editor.IEditorDecorationsCollection | null =
     null;
+  private themeChangeHandler = () => this.updateMonacoTheme();
   private validateTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: MonacoJsonEditorOptions) {
@@ -111,22 +112,7 @@ export class MonacoJsonEditor {
     // Initial validation
     this.validateJson(value);
 
-    // Re-apply theme after first render to ensure bracket colorization is correct
-    requestAnimationFrame(() => {
-      this.updateMonacoTheme();
-      this.editor?.updateOptions({
-        bracketPairColorization: { enabled: false },
-      });
-    });
-
-    // Listen for theme changes
-    const handleThemeChange = () => {
-      this.updateMonacoTheme();
-      this.editor?.updateOptions({
-        bracketPairColorization: { enabled: false },
-      });
-    };
-    document.addEventListener('theme-changed', handleThemeChange);
+    document.addEventListener('theme-changed', this.themeChangeHandler);
 
     if (this.toggleFindShortcut) {
       this.setupFindToggleShortcut();
@@ -375,6 +361,7 @@ export class MonacoJsonEditor {
   }
 
   public dispose(): void {
+    document.removeEventListener('theme-changed', this.themeChangeHandler);
     if (this.validateTimer) {
       clearTimeout(this.validateTimer);
       this.validateTimer = null;

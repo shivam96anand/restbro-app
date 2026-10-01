@@ -336,7 +336,7 @@ export class PaneController {
     const tabId = this.lastTabId;
     if (!tabId) return;
     const tab = this.host.store.getState().tabs.find((t) => t.id === tabId);
-    if (!tab) return;
+    if (!tab || tab.languageManuallySelected) return;
 
     if (!value.trim()) {
       if (tab.language && tab.language !== 'plaintext') {

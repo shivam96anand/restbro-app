@@ -149,13 +149,14 @@ export class AuthConfigManager {
    */
   load(
     auth: { type: string; config: Record<string, string> },
-    collectionId?: string
+    collectionId?: string,
+    requestId?: string
   ): void {
     // Set loading flag to suppress spurious updates
     this.isLoading = true;
 
     // Set collectionId in OAuth2Manager for variable resolution
-    this.oauth2Manager.setCollectionId(collectionId);
+    this.oauth2Manager.setCollectionId(collectionId, requestId);
 
     const authTypeSelect = document.getElementById(
       'auth-type'
@@ -166,38 +167,30 @@ export class AuthConfigManager {
       this.renderConfig(auth.type);
       this.uiHelpers.toggleOAuthStatus(auth.type === 'oauth2');
 
-      if (auth.type === 'oauth2') {
-        // Prevent field listeners from overwriting saved tokens during load
-        this.oauth2Manager.setLoadingState(true);
-        // Delegate OAuth2 loading to OAuth2Manager
-        // Use single requestAnimationFrame to ensure DOM is ready
-        requestAnimationFrame(() => {
+      // Inputs are created synchronously by renderConfig. Populate them in the
+      // same turn so an old animation-frame callback cannot write into a new tab.
+      this.oauth2Manager.setLoadingState(true);
+      try {
+        if (auth.type === 'oauth2') {
           this.oauth2Manager.loadConfig(auth.config);
-          // Clear loading flag after config is loaded
-          this.isLoading = false;
-          this.oauth2Manager.setLoadingState(false);
-        });
-      } else {
-        // Load non-OAuth2 auth config
-        requestAnimationFrame(() => {
+        } else {
           const authConfig = document.getElementById('auth-config');
-          if (authConfig) {
-            Object.entries(auth.config).forEach(([field, value]) => {
-              const input = authConfig.querySelector(
-                `[data-field="${field}"]`
-              ) as HTMLInputElement;
-              if (input) {
-                input.value = value;
-                // Trigger input event to refresh variable highlighting
-                input.dispatchEvent(new Event('input', { bubbles: true }));
-              }
-            });
-
-            // Clear loading flag after config is loaded
-            this.isLoading = false;
-          }
-        });
+          Object.entries(auth.config).forEach(([field, value]) => {
+            const input = authConfig?.querySelector(
+              `[data-field="${field}"]`
+            ) as HTMLInputElement | null;
+            if (input) {
+              input.value = value;
+              input.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+          });
+        }
+      } finally {
+        this.oauth2Manager.setLoadingState(false);
+        this.isLoading = false;
       }
+    } else {
+      this.isLoading = false;
     }
   }
 
@@ -205,6 +198,8 @@ export class AuthConfigManager {
    * Clears authentication configuration
    */
   clear(): void {
+    this.oauth2Manager.setCollectionId(undefined);
+    this.oauth2Manager.setLoadingState(false);
     this.isLoading = false; // Reset flag when clearing
     const authTypeSelect = document.getElementById(
       'auth-type'
@@ -228,20 +223,26 @@ export class AuthConfigManager {
   /**
    * Auto-refreshes OAuth token if expired
    */
-  async autoRefreshOAuthToken(auth: {
-    type: string;
-    config: Record<string, string>;
-  }): Promise<{ type: string; config: Record<string, string> } | null> {
-    return this.oauth2Manager.autoRefreshToken(auth);
+  async autoRefreshOAuthToken(
+    auth: {
+      type: string;
+      config: Record<string, string>;
+    },
+    collectionId?: string
+  ): Promise<{ type: string; config: Record<string, string> } | null> {
+    return this.oauth2Manager.autoRefreshToken(auth, collectionId);
   }
 
   /**
    * Auto-gets OAuth token if none exists
    */
-  async autoGetOAuthToken(auth: {
-    type: string;
-    config: Record<string, string>;
-  }): Promise<{ type: string; config: Record<string, string> } | null> {
-    return this.oauth2Manager.autoGetToken(auth);
+  async autoGetOAuthToken(
+    auth: {
+      type: string;
+      config: Record<string, string>;
+    },
+    collectionId?: string
+  ): Promise<{ type: string; config: Record<string, string> } | null> {
+    return this.oauth2Manager.autoGetToken(auth, collectionId);
   }
 }

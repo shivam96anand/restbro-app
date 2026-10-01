@@ -225,6 +225,8 @@ export class EnvironmentDialogs {
       const header = EnvironmentDialogUI.createHeader(
         async () => {
           const name = await this.promptEnvironmentName();
+          if (!overlay.isConnected) return;
+          dialog.focus({ preventScroll: true });
           if (name) {
             const newEnv: Environment = {
               id: crypto.randomUUID(),
@@ -266,7 +268,8 @@ export class EnvironmentDialogs {
       overlay.addEventListener('keydown', (e) => {
         if (e.key !== 'Escape') return;
         e.stopPropagation();
-        handleCancel();
+        e.preventDefault();
+        handleClose();
       });
 
       // Assemble dialog

@@ -80,6 +80,23 @@ describe('collections Cmd/Ctrl+F routing', () => {
     expect(responseSearchTriggered).toBe(false);
   });
 
+  it('intercepts find before the response editor when loading stole textarea focus', () => {
+    click('#item-a');
+    const input = document.createElement('textarea');
+    document
+      .getElementById('response-monaco-json-container')!
+      .appendChild(input);
+    input.focus();
+    const monacoFind = vi.fn();
+    input.addEventListener('keydown', monacoFind);
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'f', metaKey: true, bubbles: true })
+    );
+    expect(monacoFind).not.toHaveBeenCalled();
+    expect(responseSearchTriggered).toBe(false);
+    expect(document.activeElement?.id).toBe('collections-search');
+  });
+
   it('triggers the response search when the user is working outside the panel', () => {
     click('#response-body');
     pressFind();

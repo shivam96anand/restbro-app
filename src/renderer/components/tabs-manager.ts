@@ -4,6 +4,7 @@ import {
   ApiResponse,
   RequestMode,
 } from '../../shared/types';
+import { setupRequestAuthUpdates } from './request/request-auth-update';
 import { TabsEventHandler } from './tabs/tabs-event-handler';
 import { TabsRenderer } from './tabs/tabs-renderer';
 import { TabsStateManager } from './tabs/tabs-state-manager';
@@ -40,6 +41,7 @@ export class TabsManager {
   initialize(): void {
     this.eventHandler.setupTabEvents();
     this.eventHandler.setupEventListeners();
+    setupRequestAuthUpdates(() => this.getTabs());
     this.setupKeyboardShortcuts();
     this.setupTabReorderListener();
     this.setupTabRenameListener();

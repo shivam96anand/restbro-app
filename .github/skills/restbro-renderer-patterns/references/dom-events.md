@@ -33,7 +33,8 @@ grep -rhoE "new CustomEvent\('[a-z0-9-]+'" src/renderer | sort -u
 
 | Event | `detail` |
 |---|---|
-| `request-updated` | `{ request }` — fires on every keystroke |
+| `request-updated` | `{ request, requestMode? }` — routed by `request.id` to the owning tab and collection |
+| `request-auth-updated` | `{ requestId, previousAuth, auth }` — asynchronous OAuth result; merged into the owner only if its auth is unchanged |
 | `request-sending` | `{ requestId }` |
 | `response-received` | `{ request, response }` |
 | `request-failed` | `{ requestId, error }` |
@@ -91,3 +92,5 @@ grep -rhoE "new CustomEvent\('[a-z0-9-]+'" src/renderer | sort -u
 | `json-compare-load` | `{ left, right, … }` |
 | `loadtest-prefill-request` | request payload |
 | `open-request-from-history` | `{ entry }` |
+
+- `environment-tokens-invalidated`: emitted synchronously when the user changes the active environment; clears generated OAuth tokens in open tabs, saved requests, and history before persistence. Pending OAuth work uses an environment generation to reject old results.

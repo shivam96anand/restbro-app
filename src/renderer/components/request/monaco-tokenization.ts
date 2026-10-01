@@ -49,41 +49,32 @@ export function forceInitialViewportTokenization(
 
   const lines = Math.min(model.getLineCount(), MAX_SYNC_TOKENIZE_LINES);
   model.tokenization.forceTokenization(lines);
+  // create()/setValue() may already have painted the null-tokenizer DOM.
+  // Flush the updated tokens now instead of waiting for a later render frame.
+  editor?.render(true);
 }
-
-/**
- * Languages whose grammars must be ready before the user can open a body or
- * response. Matches the `languages` list in the MonacoWebpackPlugin config.
- */
-const WARM_UP_LANGUAGE_IDS = ['json', 'xml'] as const;
 
 let warmUpPromise: Promise<void> | null = null;
 
 /**
- * Preload Monaco's Monarch grammars for JSON and XML.
- *
- * Monaco registers basic languages with a *lazy* tokenizer factory
- * (`registerTokensProviderFactory` in `basic-languages/_.contribution`), so the
- * grammar lives in its own webpack chunk that is only fetched when a model of
- * that language is first created. Until that chunk resolves, the model has no
- * tokenization support at all and every line falls back to the null tokenizer,
- * which paints with `editor.foreground` (#ffffff) — the "all white text, colors
- * appear seconds later" flash. `forceInitialViewportTokenization` cannot help
- * there because there is no grammar yet to tokenize with.
- *
- * `monaco.editor.colorize` is the public API that awaits
- * `TokenizationRegistry.getOrCreate(languageId)`, so it resolves once the
- * grammar is registered. Calling this during app startup moves the chunk load
- * off the critical path, so the first request body / response paints colored.
- *
- * Idempotent: repeat calls reuse the first promise.
+ * JSON registers its tokenizer only after a model triggers onLanguage and the
+ * JSON mode module loads. colorize() alone returns uncolored text when no
+ * provider has been registered, so it is not a readiness signal for JSON.
+ * getWorker() awaits that same mode module (without starting a worker).
+ * XML uses a lazy token-provider factory, which colorize() does await.
  */
 export function warmUpMonacoLanguages(): Promise<void> {
-  warmUpPromise ??= Promise.all(
-    WARM_UP_LANGUAGE_IDS.map((languageId) =>
-      monaco.editor.colorize('', languageId, {}).catch(() => undefined)
-    )
-  ).then(() => undefined);
-
+  warmUpPromise ??= Promise.all([
+    (async () => {
+      const model = monaco.editor.createModel('', 'json');
+      try {
+        await monaco.languages.json.getWorker();
+        await monaco.editor.colorize('{}', 'json', {});
+      } finally {
+        model.dispose();
+      }
+    })(),
+    monaco.editor.colorize('<root/>', 'xml', {}),
+  ]).then(() => undefined);
   return warmUpPromise;
 }

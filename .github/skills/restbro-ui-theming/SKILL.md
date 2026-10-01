@@ -85,7 +85,7 @@ Tailwind, CSS-in-JS, or inline `style=` for anything themable.
 | Confirmation | `showConfirmDialog({ title, message, destructive })` | `utils/confirm-dialog.ts` |
 | Text prompt | `new Modal().show(title, placeholder, value)` | `utils/modal.ts` |
 | Transient message | `document.dispatchEvent(new CustomEvent('show-toast', { detail: { type, message } }))` | `components/toast-manager.ts` |
-| Dropdown | `attachThemedSelect(selectEl)` after populating `<option>`s | `utils/themed-select.ts` |
+| Dropdown | `attachThemedSelect(selectEl, { searchable: true })` for searchable lists, or `attachThemedSelect(selectEl)` after populating `<option>`s | `utils/themed-select.ts` |
 | Icon | `iconHtml('trash', 'ui-icon--sm')` / `createIconElement(...)` | `utils/icons.ts` |
 | Button | `.btn-toolbar`, `.send-btn`, `.cancel-btn`, `.mode-segment__btn` | `_buttons.scss` |
 | Scrollbars | nothing — global `::-webkit-scrollbar` already applies | `_scrollbars.scss` |
@@ -115,6 +115,7 @@ document.addEventListener('theme-changed', () => this.updateMonacoTheme());
   one shared theme (`restbro-json` includes XML token rules for exactly this
   reason) instead of calling `setTheme` per editor. See
   `MonacoXmlEditor.applyTheme()` for the non-clobbering pattern.
+- Await `warmUpMonacoLanguages()` before creating saved request editors; loading grammars after initialization can paint uncolored text first. Remove per-editor theme listeners on disposal and avoid delayed global theme reapplication.
 - Always set `scrollbarSlider.background/hoverBackground/activeBackground` so
   Monaco's sliders match the native ones.
 

@@ -1,3 +1,10 @@
+import {
+  getEnvironmentVersion,
+  clearGeneratedToken,
+  assertEnvironmentUnchanged,
+} from '../environments/environment-tokens';
+import { cloneApiRequest } from '../../../shared/clone-request';
+import { publishAuthUpdate } from './request-auth-update';
 import { ApiRequest, RequestMode } from '../../../shared/types';
 import { RequestEditorsManager } from './request-editors-manager';
 import { UIHelpers } from './UIHelpers';
@@ -48,7 +55,7 @@ export class RequestDataManager {
     if (editorsManager) {
       this.oauthTokenManager = new OAuthTokenManager(
         editorsManager,
-        (updates) => this.updateCurrentRequest(updates)
+        publishAuthUpdate
       );
     }
   }
@@ -265,6 +272,12 @@ export class RequestDataManager {
    * `scheduleCodePreviewUpdate` aliases were dead code from an earlier split.
    */
   private scheduleUnifiedPreviewUpdate(): void {
+    // Invalidate in-flight work immediately, including across language changes.
+    this.curlPreviewRenderToken++;
+    this.codePreviewRenderToken++;
+    const output = this.getCurlOutputElement();
+    if (output) output.value = '';
+    this.refreshCredentialWarning();
     if (this.curlPreviewUpdateTimeout) {
       window.clearTimeout(this.curlPreviewUpdateTimeout);
     }
@@ -488,7 +501,8 @@ export class RequestDataManager {
     }
 
     // Capture request at send time — tab switches must not change what we're sending
-    const sendingRequest = { ...this.currentRequest };
+    const sendingEnvironmentVersion = getEnvironmentVersion();
+    const sendingRequest = cloneApiRequest(this.currentRequest);
     if (this.requestMode === 'soap') {
       sendingRequest.method = 'POST';
     }
@@ -515,7 +529,10 @@ export class RequestDataManager {
       const event = new CustomEvent('response-received', {
         detail: {
           response,
-          request: sendingRequest,
+          request:
+            sendingEnvironmentVersion === getEnvironmentVersion()
+              ? sendingRequest
+              : clearGeneratedToken(sendingRequest),
           requestMode: sendingRequestMode,
         },
       });
@@ -554,6 +571,7 @@ export class RequestDataManager {
     request: ApiRequest,
     isRetry: boolean
   ): Promise<any> {
+    const environmentVersion = getEnvironmentVersion();
     let requestToSend = { ...request };
 
     // Proactive token management for OAuth2
@@ -568,9 +586,11 @@ export class RequestDataManager {
     }
 
     try {
+      assertEnvironmentUnchanged(environmentVersion);
       const response = await window.restbro.request.send(requestToSend);
       return response;
     } catch (error) {
+      assertEnvironmentUnchanged(environmentVersion);
       const message = (error as Error).message || '';
 
       // Only retry once for auth errors with OAuth2

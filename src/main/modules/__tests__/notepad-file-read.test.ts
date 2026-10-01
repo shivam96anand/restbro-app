@@ -41,6 +41,15 @@ describe('looksBinary', () => {
 });
 
 describe('readTextFile', () => {
+  it.each(['script.sh', 'script.zsh', 'unknown.custom', 'README'])(
+    'opens text regardless of the extension: %s',
+    async (name) => {
+      const content = '#!/bin/sh\nprintf "hello"\n';
+      const filePath = await write(name, content);
+      await expect(readTextFile(filePath)).resolves.toEqual({ content });
+    }
+  );
+
   it('reads UTF-8 files', async () => {
     const path = await write('a.json5', '{ a: 1, /* c */ }\n');
     await expect(readTextFile(path)).resolves.toEqual({

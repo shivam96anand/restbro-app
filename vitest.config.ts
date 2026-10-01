@@ -19,6 +19,7 @@ export default defineConfig({
         'src/renderer/components/history-manager.ts',
         'src/renderer/components/tabs/tabs-state-manager.ts',
         'src/renderer/components/request/curl-builder.ts',
+        'src/renderer/components/request/request-auth-update.ts',
         'src/renderer/components/request/variable-detection.ts',
         'src/renderer/components/request/variable-helper.ts',
         'src/renderer/components/request/editors/RequestEditorValidator.ts',

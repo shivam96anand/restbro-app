@@ -206,4 +206,40 @@ describe('attachThemedSelect', () => {
     document.dispatchEvent(new Event('scroll'));
     expect(getMenu()).toBeNull();
   });
+  it('filters environments and selects the visible keyboard result', () => {
+    const select = makeSelect(['No Environment', 'Development', 'Production']);
+    attachThemedSelect(select, { searchable: true });
+    mousedown(select);
+    const input = requireMenu().querySelector('input')!;
+    expect(document.activeElement).toBe(input);
+    input.value = 'prod';
+    input.dispatchEvent(new Event('input'));
+    expect(
+      options()
+        .filter((option) => !option.hidden)
+        .map((el) => el.textContent)
+    ).toEqual(['Production']);
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+    );
+    expect(select.value).toBe('Production');
+    expect(getMenu()).toBeNull();
+  });
+
+  it('does not select a hidden option when a search has no results', () => {
+    const select = makeSelect(['Development', 'Production']);
+    attachThemedSelect(select, { searchable: true });
+    mousedown(select);
+    const input = requireMenu().querySelector('input')!;
+    input.value = 'missing';
+    input.dispatchEvent(new Event('input'));
+    for (const key of ['ArrowDown', 'Enter'])
+      input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    expect(select.value).toBe('Development');
+    expect(getMenu()).not.toBeNull();
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })
+    );
+    expect(getMenu()).toBeNull();
+  });
 });

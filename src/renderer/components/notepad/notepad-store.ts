@@ -404,6 +404,16 @@ export class NotepadStore {
     const idx = this.state.tabs.findIndex((t) => t.id === tabId);
     if (idx === -1) return undefined;
 
+    const tab = this.state.tabs[idx];
+    const paneId = tab.paneId ?? 0;
+    const siblings = this.state.tabs.filter((t) => (t.paneId ?? 0) === paneId);
+    const siblingIndex = siblings.findIndex((t) => t.id === tabId);
+    if (this.getPaneActiveTabId(paneId) === tabId) {
+      this.setPaneActive(
+        paneId,
+        (siblings[siblingIndex + 1] ?? siblings[siblingIndex - 1])?.id
+      );
+    }
     const [removed] = this.state.tabs.splice(idx, 1);
     // reconcile(true) re-selects a neighbour within the affected pane, collapses
     // the split if a pane emptied, and re-mirrors activeTabId.

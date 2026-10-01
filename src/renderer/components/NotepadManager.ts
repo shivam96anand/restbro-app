@@ -358,7 +358,10 @@ export class NotepadManager {
   private setActiveTabLanguage(language: string): void {
     const active = this.store.getActiveTab();
     if (!active) return;
-    this.store.updateTab(active.id, { language });
+    this.store.updateTab(active.id, {
+      language,
+      languageManuallySelected: true,
+    });
     this.focusedPane().setLanguage(language);
   }
 

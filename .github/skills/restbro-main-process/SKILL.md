@@ -143,3 +143,5 @@ Update this file in the same PR when you change `src/shared/ipc.ts`,
 migrations, sanitizers, backup retention), `approved-paths.ts`,
 `src/shared/redact.ts`, or `window-manager.ts` security flags. If a rule here
 no longer matches the code, the code wins — fix the skill.
+
+Notepad uses an All Files picker, including scripts and unknown extensions. File associations include shell scripts and a fallback file association; byte decoding and the existing binary/size checks remain in `notepad-file-read.ts`.

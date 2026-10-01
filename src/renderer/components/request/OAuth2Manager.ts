@@ -1,6 +1,11 @@
+import {
+  getEnvironmentVersion,
+  assertEnvironmentUnchanged,
+} from '../environments/environment-tokens';
 import { VariableResolver } from './VariableResolver';
 import { UIHelpers } from './UIHelpers';
 import { OAuth2UIRenderer } from './OAuth2UIRenderer';
+import { publishAuthUpdate } from './request-auth-update';
 import { getOAuthTokenState } from '../../../shared/oauth-token-state';
 
 /**
@@ -13,6 +18,8 @@ export class OAuth2Manager {
   private uiRenderer: OAuth2UIRenderer;
   private onConfigUpdate: (config: Record<string, string>) => void;
   private currentCollectionId?: string;
+  private currentRequestId?: string;
+  private contextVersion = 0;
   private isLoadingConfig = false; // Suppress onConfigUpdate while loading persisted config
   private currentConfig: Record<string, string> = {}; // Last known config including tokens
 
@@ -37,8 +44,11 @@ export class OAuth2Manager {
   /**
    * Sets the current collection ID for variable resolution
    */
-  setCollectionId(collectionId?: string): void {
+  setCollectionId(collectionId?: string, requestId?: string): void {
     this.currentCollectionId = collectionId;
+    this.currentRequestId = requestId;
+    this.contextVersion++;
+    this.currentConfig = {};
   }
 
   /**
@@ -77,6 +87,7 @@ export class OAuth2Manager {
             ...this.currentConfig,
             ...domConfig,
           };
+          this.contextVersion++;
           this.currentConfig = mergedConfig;
           this.onConfigUpdate(mergedConfig);
         });
@@ -95,6 +106,15 @@ export class OAuth2Manager {
     }
 
     const config = this.uiRenderer.getConfigFromDOM();
+    const requestId = this.currentRequestId;
+    if (!requestId) return;
+    const previousAuth = {
+      type: 'oauth2' as const,
+      config: { ...this.currentConfig },
+    };
+    const contextVersion = this.contextVersion;
+    const environmentVersion = getEnvironmentVersion();
+    const collectionId = this.currentCollectionId;
 
     try {
       this.uiHelpers.updateOAuthStatus('Getting token...', 'loading');
@@ -102,7 +122,7 @@ export class OAuth2Manager {
       // Resolve variables in the config
       const resolvedConfig = await this.variableResolver.resolveConfig(
         config,
-        this.currentCollectionId
+        collectionId
       );
 
       // Call OAuth flow through IPC
@@ -110,9 +130,8 @@ export class OAuth2Manager {
         resolvedConfig
       );
 
+      assertEnvironmentUnchanged(environmentVersion);
       if (result.success) {
-        this.uiHelpers.showClearButton(true);
-
         const updatedConfig = {
           ...config,
           accessToken: result.data.accessToken,
@@ -124,21 +143,15 @@ export class OAuth2Manager {
           ).toISOString(),
         };
 
-        this.currentConfig = updatedConfig;
-
-        // Update the request with the token
-        this.onConfigUpdate(updatedConfig);
-
-        // Update token info display and hide loading status
-        // No success message needed - Token Information panel shows everything
-        this.uiHelpers.updateTokenInfo(updatedConfig);
-        this.uiHelpers.toggleOAuthStatus(false);
-      } else {
-        console.error('[OAuth2Manager] OAuth flow failed:', result.error);
+        publishAuthUpdate(
+          { id: requestId, auth: previousAuth },
+          { type: 'oauth2', config: updatedConfig }
+        );
+      } else if (contextVersion === this.contextVersion) {
         this.uiHelpers.updateOAuthStatus(result.error, 'error');
       }
     } catch (error) {
-      console.error('[OAuth2Manager] Exception during OAuth flow:', error);
+      if (contextVersion !== this.contextVersion) return;
       this.uiHelpers.updateOAuthStatus(
         error instanceof Error ? error.message : 'Unknown error',
         'error'
@@ -158,6 +171,7 @@ export class OAuth2Manager {
       refreshToken: '',
       expiresAt: '',
     };
+    this.contextVersion++;
     this.currentConfig = clearedConfig;
     this.onConfigUpdate(clearedConfig);
 
@@ -208,11 +222,15 @@ export class OAuth2Manager {
   /**
    * Auto-refreshes OAuth token if expired and refresh token is available
    */
-  async autoRefreshToken(auth: {
-    type: string;
-    config: Record<string, string>;
-  }): Promise<{ type: string; config: Record<string, string> } | null> {
+  async autoRefreshToken(
+    auth: {
+      type: string;
+      config: Record<string, string>;
+    },
+    collectionId?: string
+  ): Promise<{ type: string; config: Record<string, string> } | null> {
     if (auth.type !== 'oauth2') return null;
+    const environmentVersion = getEnvironmentVersion();
 
     // Check if we have a refresh token - if not, can't refresh
     if (!auth.config.refreshToken) return null;
@@ -224,13 +242,14 @@ export class OAuth2Manager {
       // Resolve environment variables before refreshing
       const resolvedConfig = await this.variableResolver.resolveConfig(
         auth.config,
-        this.currentCollectionId
+        collectionId
       );
 
       const result = await (window as any).electronAPI.oauth.refreshToken(
         resolvedConfig
       );
 
+      assertEnvironmentUnchanged(environmentVersion);
       if (result.success) {
         const refreshedConfig = {
           ...auth.config,
@@ -239,7 +258,6 @@ export class OAuth2Manager {
             Date.now() + result.data.expiresIn * 1000
           ).toISOString(),
         };
-        this.currentConfig = refreshedConfig;
         return {
           type: 'oauth2',
           config: refreshedConfig,
@@ -252,6 +270,7 @@ export class OAuth2Manager {
         throw new Error(result.error);
       }
     } catch (error) {
+      assertEnvironmentUnchanged(environmentVersion);
       if (/cancel/i.test((error as Error)?.message || '')) throw error;
       console.error('Auto refresh failed:', error);
     }
@@ -262,67 +281,58 @@ export class OAuth2Manager {
   /**
    * Auto-gets OAuth token if none exists
    */
-  async autoGetToken(auth: {
-    type: string;
-    config: Record<string, string>;
-  }): Promise<{ type: string; config: Record<string, string> } | null> {
+  async autoGetToken(
+    auth: {
+      type: string;
+      config: Record<string, string>;
+    },
+    collectionId?: string
+  ): Promise<{ type: string; config: Record<string, string> } | null> {
     if (auth.type !== 'oauth2') return null;
+    const environmentVersion = getEnvironmentVersion();
 
     // Check if we have the required configuration to get a token
     if (!auth.config.tokenUrl || !auth.config.clientId) return null;
 
-    try {
-      // Resolve environment variables before getting token
-      const resolvedConfig = await this.variableResolver.resolveConfig(
-        auth.config,
-        this.currentCollectionId
-      );
+    // Resolve environment variables before getting token
+    const resolvedConfig = await this.variableResolver.resolveConfig(
+      auth.config,
+      collectionId
+    );
 
-      const result = await (window as any).electronAPI.oauth.startFlow(
-        resolvedConfig
-      );
+    const result = await (window as any).electronAPI.oauth.startFlow(
+      resolvedConfig
+    );
 
-      if (result.success) {
-        const updatedConfig = {
-          ...auth.config,
-          accessToken: result.data.accessToken,
-          ...(result.data.refreshToken && {
-            refreshToken: result.data.refreshToken,
-          }),
-          expiresAt: new Date(
-            Date.now() + result.data.expiresIn * 1000
-          ).toISOString(),
-        };
+    assertEnvironmentUnchanged(environmentVersion);
+    if (result.success) {
+      const updatedConfig = {
+        ...auth.config,
+        accessToken: result.data.accessToken,
+        ...(result.data.refreshToken && {
+          refreshToken: result.data.refreshToken,
+        }),
+        expiresAt: new Date(
+          Date.now() + result.data.expiresIn * 1000
+        ).toISOString(),
+      };
 
-        this.currentConfig = updatedConfig;
-        // Update the UI as well
-        this.uiHelpers.showClearButton(true);
-        this.uiHelpers.updateTokenInfo(updatedConfig);
+      return {
+        type: 'oauth2',
+        config: updatedConfig,
+      };
+    }
 
-        return {
-          type: 'oauth2',
-          config: updatedConfig,
-        };
-      }
+    // Propagate user-triggered cancellation so the caller can distinguish
+    // it from a real failure (otherwise the UI shows "Request failed").
+    if (result.error && /cancel/i.test(result.error)) {
+      throw new Error(result.error);
+    }
 
-      // Propagate user-triggered cancellation so the caller can distinguish
-      // it from a real failure (otherwise the UI shows "Request failed").
-      if (result.error && /cancel/i.test(result.error)) {
-        throw new Error(result.error);
-      }
-
-      // Surface the real reason: callers only see a generic
-      // "Failed to obtain OAuth token" otherwise.
-      if (result.error) {
-        this.uiHelpers.updateOAuthStatus(result.error, 'error');
-      }
-    } catch (error) {
-      if (/cancel/i.test((error as Error)?.message || '')) throw error;
-      console.error('Auto token generation failed:', error);
-      this.uiHelpers.updateOAuthStatus(
-        error instanceof Error ? error.message : 'Unknown error',
-        'error'
-      );
+    // Surface the real reason: callers only see a generic
+    // "Failed to obtain OAuth token" otherwise.
+    if (result.error) {
+      throw new Error(result.error);
     }
 
     return null;

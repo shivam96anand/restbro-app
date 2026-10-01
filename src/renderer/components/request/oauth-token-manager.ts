@@ -1,22 +1,23 @@
-import { ApiRequest, AuthConfig } from '../../../shared/types';
+import { ApiRequest } from '../../../shared/types';
+import { RequestAuth } from './request-auth-update';
 import { getOAuthTokenState } from '../../../shared/oauth-token-state';
 import { RequestEditorsManager } from './request-editors-manager';
 
-export type UpdateRequestFn = (updates: Partial<ApiRequest>) => void;
+export type UpdateRequestFn = (request: ApiRequest, auth: RequestAuth) => void;
 
 /**
  * Manages OAuth token acquisition, refresh, and validation
  */
 export class OAuthTokenManager {
   private editorsManager: RequestEditorsManager;
-  private updateCurrentRequest: UpdateRequestFn;
+  private updateRequestAuth: UpdateRequestFn;
 
   constructor(
     editorsManager: RequestEditorsManager,
-    updateCurrentRequest: UpdateRequestFn
+    updateRequestAuth: UpdateRequestFn
   ) {
     this.editorsManager = editorsManager;
-    this.updateCurrentRequest = updateCurrentRequest;
+    this.updateRequestAuth = updateRequestAuth;
   }
 
   /**
@@ -30,12 +31,7 @@ export class OAuthTokenManager {
       return request;
     }
 
-    // Ensure the OAuth2Manager has the current collectionId for variable resolution
-    if (request.collectionId) {
-      await this.editorsManager.loadAuth(request.auth, request.collectionId);
-    }
-
-    const requestToUpdate = { ...request };
+    const requestToUpdate = { ...request, auth: request.auth };
     const tokenState = getOAuthTokenState(requestToUpdate.auth.config);
 
     // A token we already hold and that is not about to expire is reused as-is;
@@ -47,16 +43,12 @@ export class OAuthTokenManager {
     // Case 1: No token exists at all
     if (tokenState === 'missing') {
       const newAuth = await this.editorsManager.autoGetOAuthToken(
-        requestToUpdate.auth
+        requestToUpdate.auth,
+        request.collectionId
       );
       if (newAuth) {
         requestToUpdate.auth = { ...newAuth, type: 'oauth2' };
-        this.updateCurrentRequest({ auth: { ...newAuth, type: 'oauth2' } });
-        this.editorsManager.updateTokenInfo(newAuth.config);
-        this.editorsManager.updateOAuthStatus(
-          'Token obtained successfully',
-          'success'
-        );
+        this.updateRequestAuth(request, { ...newAuth, type: 'oauth2' });
       } else {
         throw new Error(
           'Failed to obtain OAuth token. Please check your configuration.'
@@ -68,37 +60,27 @@ export class OAuthTokenManager {
     // Case 2: token is expired/expiring (or the caller forced a fresh one).
     // Try to refresh first if we have a refresh token
     const refreshedAuth = await this.editorsManager.autoRefreshOAuthToken(
-      requestToUpdate.auth
+      requestToUpdate.auth,
+      request.collectionId
     );
 
     if (refreshedAuth) {
       requestToUpdate.auth = { ...refreshedAuth, type: 'oauth2' };
-      this.updateCurrentRequest({
-        auth: { ...refreshedAuth, type: 'oauth2' },
-      });
-      this.editorsManager.updateTokenInfo(refreshedAuth.config);
-      this.editorsManager.updateOAuthStatus(
-        'Token refreshed successfully',
-        'success'
-      );
+      this.updateRequestAuth(request, { ...refreshedAuth, type: 'oauth2' });
       return requestToUpdate;
     }
 
     // Refresh failed or no refresh token - get a new token
     const newAuth = await this.editorsManager.autoGetOAuthToken(
-      requestToUpdate.auth
+      requestToUpdate.auth,
+      request.collectionId
     );
     if (!newAuth) {
       throw new Error('Failed to refresh or obtain new OAuth token.');
     }
 
     requestToUpdate.auth = { ...newAuth, type: 'oauth2' };
-    this.updateCurrentRequest({ auth: { ...newAuth, type: 'oauth2' } });
-    this.editorsManager.updateTokenInfo(newAuth.config);
-    this.editorsManager.updateOAuthStatus(
-      'New token obtained successfully',
-      'success'
-    );
+    this.updateRequestAuth(request, { ...newAuth, type: 'oauth2' });
 
     return requestToUpdate;
   }
@@ -113,44 +95,33 @@ export class OAuthTokenManager {
 
     console.log('Forcing token refresh after auth error...');
 
-    // Ensure the OAuth2Manager has the current collectionId for variable resolution
-    if (request.collectionId) {
-      await this.editorsManager.loadAuth(request.auth, request.collectionId);
-    }
-
     // Try refresh first
     const refreshedAuth = await this.editorsManager.autoRefreshOAuthToken(
-      request.auth
+      request.auth,
+      request.collectionId
     );
 
     if (refreshedAuth) {
       const updatedRequest = {
         ...request,
-        auth: { ...refreshedAuth, type: 'oauth2' } as AuthConfig,
+        auth: { ...refreshedAuth, type: 'oauth2' } as RequestAuth,
       };
-      this.updateCurrentRequest({ auth: { ...refreshedAuth, type: 'oauth2' } });
-      this.editorsManager.updateTokenInfo(refreshedAuth.config);
-      this.editorsManager.updateOAuthStatus(
-        'Token refreshed after auth error',
-        'success'
-      );
+      this.updateRequestAuth(request, { ...refreshedAuth, type: 'oauth2' });
       return updatedRequest;
     }
 
     // If refresh failed, get new token
-    const newAuth = await this.editorsManager.autoGetOAuthToken(request.auth);
+    const newAuth = await this.editorsManager.autoGetOAuthToken(
+      request.auth,
+      request.collectionId
+    );
 
     if (newAuth) {
       const updatedRequest = {
         ...request,
-        auth: { ...newAuth, type: 'oauth2' } as AuthConfig,
+        auth: { ...newAuth, type: 'oauth2' } as RequestAuth,
       };
-      this.updateCurrentRequest({ auth: { ...newAuth, type: 'oauth2' } });
-      this.editorsManager.updateTokenInfo(newAuth.config);
-      this.editorsManager.updateOAuthStatus(
-        'New token obtained after auth error',
-        'success'
-      );
+      this.updateRequestAuth(request, { ...newAuth, type: 'oauth2' });
       return updatedRequest;
     }
 

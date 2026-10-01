@@ -19,6 +19,7 @@ export class SendOptionsManager {
   private menuEl: HTMLElement | null = null;
   private statusEl: HTMLElement | null = null;
   private cancelAction: (() => void) | null = null;
+  private cancelCompletionWait: (() => void) | null = null;
 
   constructor(tabsManager: TabsManager) {
     this.tabsManager = tabsManager;
@@ -38,6 +39,14 @@ export class SendOptionsManager {
         this.openMenu(btn);
       }
     });
+
+    // Scheduled sends belong to the selected request; switching cancels them.
+    const stopOnSwitch = () => {
+      this.cancelAction?.();
+      this.closeMenu();
+    };
+    document.addEventListener('tab-changed', stopOnSwitch);
+    document.addEventListener('request-mode-changed', stopOnSwitch);
 
     // Close on outside click / Escape.
     document.addEventListener('click', () => this.closeMenu());
@@ -234,6 +243,8 @@ export class SendOptionsManager {
   // ---- Actions ----------------------------------------------------------
 
   private runDelayed(ms: number): void {
+    const requestId = this.tabsManager.getActiveTab()?.request.id;
+    if (!requestId) return;
     const endAt = Date.now() + ms;
     let frameId: number | undefined;
 
@@ -249,7 +260,7 @@ export class SendOptionsManager {
     const timeoutId = window.setTimeout(() => {
       if (frameId !== undefined) window.cancelAnimationFrame(frameId);
       this.hideStatus();
-      this.clickSend();
+      this.clickSend(requestId);
     }, ms);
 
     this.showStatus('', () => {
@@ -261,11 +272,16 @@ export class SendOptionsManager {
   }
 
   private runInterval(ms: number): void {
+    const requestId = this.tabsManager.getActiveTab()?.request.id;
+    if (!requestId) return;
+    let timer: number | undefined;
     let stopped = false;
     let iteration = 0;
 
     const stop = () => {
       stopped = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+      this.cancelCompletionWait?.();
       this.hideStatus();
     };
 
@@ -275,10 +291,18 @@ export class SendOptionsManager {
       this.setStatus(
         `Repeating every ${this.formatMs(ms)} — iteration ${iteration}`
       );
-      this.clickSend();
-      this.waitForCompletion().then(() => {
+      const completion = this.waitForCompletion(requestId);
+      if (!this.clickSend(requestId)) {
+        stop();
+        return;
+      }
+      completion.then((continueSending) => {
         if (stopped) return;
-        window.setTimeout(cycle, ms);
+        if (!continueSending) {
+          stop();
+          return;
+        }
+        timer = window.setTimeout(cycle, ms);
       });
     };
 
@@ -287,11 +311,14 @@ export class SendOptionsManager {
   }
 
   private runNTimes(n: number): void {
+    const requestId = this.tabsManager.getActiveTab()?.request.id;
+    if (!requestId) return;
     let stopped = false;
     let completed = 0;
 
     const stop = () => {
       stopped = true;
+      this.cancelCompletionWait?.();
       this.hideStatus();
     };
 
@@ -302,8 +329,19 @@ export class SendOptionsManager {
       }
       completed += 1;
       this.setStatus(`Sending ${completed} / ${n}…`);
-      this.clickSend();
-      this.waitForCompletion().then(next);
+      const completion = this.waitForCompletion(requestId);
+      if (!this.clickSend(requestId)) {
+        stop();
+        return;
+      }
+      completion.then((continueSending) => {
+        if (stopped) return;
+        if (!continueSending) {
+          stop();
+          return;
+        }
+        next();
+      });
     };
 
     this.showStatus('', stop);
@@ -336,26 +374,38 @@ export class SendOptionsManager {
 
   // ---- Helpers ----------------------------------------------------------
 
-  private clickSend(): void {
+  private clickSend(requestId: string): boolean {
+    if (this.tabsManager.getActiveTab()?.request.id !== requestId) return false;
     const btn = document.getElementById(
       'send-request'
     ) as HTMLButtonElement | null;
-    if (btn && !btn.disabled) btn.click();
+    if (!btn || btn.disabled) return false;
+    btn.click();
+    return true;
   }
 
   /**
    * Resolves once the in-flight request either completes or fails.
    * Used to chain sequential/interval sends without overlapping.
    */
-  private waitForCompletion(): Promise<void> {
+  private waitForCompletion(requestId: string): Promise<boolean> {
     return new Promise((resolve) => {
-      const onDone = () => {
+      const finish = (continueSending: boolean) => {
         document.removeEventListener('response-received', onDone);
         document.removeEventListener('request-failed', onDone);
-        resolve();
+        document.removeEventListener('request-cancelled', onDone);
+        this.cancelCompletionWait = null;
+        resolve(continueSending);
       };
-      document.addEventListener('response-received', onDone, { once: true });
-      document.addEventListener('request-failed', onDone, { once: true });
+      const onDone = (event: Event) => {
+        const detail = (event as CustomEvent).detail;
+        if ((detail?.requestId ?? detail?.request?.id) !== requestId) return;
+        finish(event.type !== 'request-cancelled');
+      };
+      this.cancelCompletionWait = () => finish(false);
+      document.addEventListener('response-received', onDone);
+      document.addEventListener('request-failed', onDone);
+      document.addEventListener('request-cancelled', onDone);
     });
   }
 
@@ -370,6 +420,7 @@ export class SendOptionsManager {
   // ---- Status bar -------------------------------------------------------
 
   private showStatus(label: string, onCancel: () => void): void {
+    this.cancelAction?.();
     this.hideStatus();
 
     const bar = document.createElement('div');

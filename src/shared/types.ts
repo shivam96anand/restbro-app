@@ -235,6 +235,8 @@ export interface NotepadTab {
   isDirty: boolean;
   /** Monaco language id (e.g. 'plaintext', 'json', 'markdown'). Auto-detected on open. */
   language?: string;
+  /** A user-selected language must survive edits, clearing, and reopening. */
+  languageManuallySelected?: boolean;
   /** Serialized Monaco editor view state (cursor + scroll + folds). */
   viewState?: unknown;
   /** Whether the markdown preview pane is visible for this tab. */

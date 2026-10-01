@@ -55,6 +55,7 @@ vi.mock('../variable-autocomplete', () => ({
 }));
 
 import { RequestBodyEditor } from '../RequestBodyEditor';
+import { RequestEditorsManager } from '../request-editors-manager';
 
 function makeContainer(): HTMLElement {
   const div = document.createElement('div');
@@ -69,6 +70,7 @@ describe('RequestBodyEditor – programmatic loading suppresses onBodyChange', (
   let editor: RequestBodyEditor;
 
   beforeEach(() => {
+    document.body.replaceChildren();
     container = makeContainer();
     onBodyChange = vi.fn();
     onContentTypeChange = vi.fn();
@@ -137,4 +139,84 @@ describe('RequestBodyEditor – programmatic loading suppresses onBodyChange', (
     expect(editor['loadingDepth']).toBe(0);
     expect(editor['isLoadingBody']).toBe(false);
   });
+
+  it('does not reuse A’s hidden text when enabling a body on an empty B', () => {
+    editor.setBody({
+      type: 'raw',
+      content: 'request-A-content',
+      format: 'text',
+    });
+    editor.clear();
+    const select = container.querySelector(
+      '#body-type-select'
+    ) as HTMLSelectElement;
+    select.value = 'text';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(editor.getBody().content).toBe('');
+    expect(onBodyChange).not.toHaveBeenCalledWith(
+      expect.objectContaining({ content: 'request-A-content' })
+    );
+  });
+
+  it('passes saved form-data rows through the request editor manager', () => {
+    const manager = Object.create(
+      RequestEditorsManager.prototype
+    ) as RequestEditorsManager;
+    Object.assign(manager, { bodyEditor: editor });
+    const body = {
+      type: 'form-data',
+      content: '',
+      formDataFields: [
+        { key: 'owner', value: 'A', type: 'text' as const, enabled: true },
+      ],
+    };
+    manager.loadBody(body);
+    expect(editor.getBody().formDataFields).toEqual(body.formDataFields);
+    expect(onBodyChange).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    'isolates file picker results (switch=%s)',
+    async (switchRequest) => {
+      let finish!: (value: unknown) => void;
+      const pending = new Promise((resolve) => {
+        finish = resolve;
+      });
+      Object.assign(window, {
+        restbro: { files: { pickForUpload: vi.fn(() => pending) } },
+      });
+      const fields = (owner: string) => [
+        { key: owner, value: '', type: 'file' as const, enabled: true },
+      ];
+      editor.setBody({
+        type: 'form-data',
+        content: '',
+        formDataFields: fields('A'),
+      });
+      (
+        container.querySelector('.form-data-file-btn') as HTMLButtonElement
+      ).click();
+      if (switchRequest)
+        editor.setBody({
+          type: 'form-data',
+          content: '',
+          formDataFields: fields('B'),
+        });
+      finish({
+        canceled: false,
+        filePath: '/dummy/A.txt',
+        fileName: 'A.txt',
+        contentType: 'text/plain',
+      });
+      await pending;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (switchRequest) {
+        expect(editor.getBody().formDataFields).toEqual(fields('B'));
+        expect(onBodyChange).not.toHaveBeenCalled();
+      } else {
+        expect(editor.getBody().formDataFields?.[0].value).toBe('/dummy/A.txt');
+        expect(onBodyChange).toHaveBeenCalledTimes(1);
+      }
+    }
+  );
 });

@@ -5,6 +5,10 @@ import { HistoryManager } from './components/history-manager';
 import { EnvironmentManager } from './components/environments/environment-manager';
 import { AskAiTab } from './components/AskAiTab';
 import { VariableEditDialog } from './components/request/variable-edit-dialog';
+import {
+  clearEnvironmentTokens,
+  clearGeneratedToken,
+} from './components/environments/environment-tokens';
 
 interface EventListenersDeps {
   tabsManager: TabsManager;
@@ -27,6 +31,17 @@ export function setupEventListeners(deps: EventListenersDeps): void {
     askAiTab,
     saveState,
   } = deps;
+
+  document.addEventListener('environment-tokens-invalidated', () => {
+    clearEnvironmentTokens(
+      collectionsManager.getCollections(),
+      tabsManager.getTabs()
+    );
+    historyManager.getHistory().forEach((item) => {
+      item.request = clearGeneratedToken(item.request)!;
+    });
+    void saveState();
+  });
 
   // Prevent Cmd/Ctrl +/-/0 from zooming the entire page.
   // The notepad keyboard handler intercepts these when the notepad is active
@@ -146,12 +161,14 @@ export function setupEventListeners(deps: EventListenersDeps): void {
     const updatedRequest = customEvent.detail.request;
 
     if (updatedRequest) {
-      const activeTab = tabsManager.getActiveTab();
+      const ownerTab = tabsManager
+        .getTabs()
+        .find((tab) => tab.request.id === updatedRequest.id);
 
-      // If this tab belongs to a collection, save the changes back to the collection
-      if (activeTab && activeTab.collectionId) {
+      // Async updates belong to their request, even while another tab is active.
+      if (ownerTab?.collectionId) {
         collectionsManager.updateCollectionRequest(
-          activeTab.collectionId,
+          ownerTab.collectionId,
           updatedRequest
         );
       }

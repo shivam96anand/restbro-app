@@ -322,22 +322,33 @@ export class SoapCertsManager {
     clearBtn.title = 'Remove file';
     clearBtn.style.display = currentPath ? 'inline-flex' : 'none';
 
+    let selectionVersion = 0;
     browseBtn.addEventListener('click', async () => {
+      const version = ++selectionVersion;
+      const owner = this.current;
+      const isCurrent = () =>
+        owner === this.current &&
+        row.isConnected &&
+        version === selectionVersion;
       const result = await window.restbro.files.openDialog();
+      if (!isCurrent()) return;
       if (result.canceled || result.filePaths.length === 0) return;
       const filePath = result.filePaths[0];
       try {
         const res = await window.restbro.files.readBinary(filePath);
+        if (!isCurrent()) return;
         pathSpan.textContent = this.basename(filePath);
         pathSpan.title = filePath;
         clearBtn.style.display = 'inline-flex';
         onFile(filePath, res.content);
       } catch {
+        if (!isCurrent()) return;
         pathSpan.textContent = 'Failed to read file';
       }
     });
 
     clearBtn.addEventListener('click', () => {
+      selectionVersion++;
       pathSpan.textContent = 'No file selected';
       pathSpan.title = '';
       clearBtn.style.display = 'none';
@@ -492,8 +503,16 @@ export class SoapCertsManager {
     clearBtn.title = 'Remove file';
     clearBtn.style.display = currentPath ? 'inline-flex' : 'none';
 
+    let selectionVersion = 0;
     browseBtn.addEventListener('click', async () => {
+      const version = ++selectionVersion;
+      const owner = this.current;
+      const isCurrent = () =>
+        owner === this.current &&
+        row.isConnected &&
+        version === selectionVersion;
       const result = await window.restbro.files.openDialog();
+      if (!isCurrent()) return;
       if (result.canceled || result.filePaths.length === 0) return;
       const filePath = result.filePaths[0];
       const ext = this.extname(filePath).toLowerCase();
@@ -507,17 +526,20 @@ export class SoapCertsManager {
           const res = await window.restbro.files.readContent(filePath);
           content = res.content;
         }
+        if (!isCurrent()) return;
         this.current[field] = { source: 'file', content, filePath };
         pathSpan.textContent = this.basename(filePath);
         pathSpan.title = filePath;
         clearBtn.style.display = 'inline-flex';
         this.emit();
       } catch {
+        if (!isCurrent()) return;
         pathSpan.textContent = 'Failed to read file';
       }
     });
 
     clearBtn.addEventListener('click', () => {
+      selectionVersion++;
       delete this.current[field];
       pathSpan.textContent = 'No file selected';
       pathSpan.title = '';

@@ -16,6 +16,7 @@ import React, {
   useState,
 } from 'react';
 import * as monaco from 'monaco-editor';
+import { defineRestbroJsonTheme } from '../../../utils/monaco-restbro-theme';
 import type { DiffDecoration } from '../types';
 import { findTextRangeForPath } from '../utils/diffMap';
 import Icon from './Icon';
@@ -37,64 +38,9 @@ export interface JsonEditorRef {
 
 let themeRegistered = false;
 
-function readCssHex(name: string): string {
-  if (typeof document === 'undefined') return '';
-  return getComputedStyle(document.documentElement)
-    .getPropertyValue(name)
-    .trim()
-    .replace('#', '');
-}
-
 function registerOrUpdateTheme(): void {
-  const themeColor = readCssHex('--primary-color');
-  const valueColor = readCssHex('--text-primary') || 'ffffff';
-  const bracketColor = readCssHex('--primary-color') || 'da70d6';
-  const editorBackground = readCssHex('--bg-primary') || '1a1a1a';
-  const lineNumberColor = readCssHex('--json-line-number') || '6e6e6e';
-
-  monaco.editor.defineTheme('restbro-json', {
-    base: 'vs-dark',
-    inherit: true,
-    rules: [
-      { token: 'string.key.json', foreground: themeColor, fontStyle: 'bold' },
-      { token: 'string.value.json', foreground: valueColor },
-      { token: 'string.json', foreground: valueColor },
-      { token: 'number.json', foreground: valueColor },
-      { token: 'keyword.json', foreground: valueColor },
-      {
-        token: 'delimiter.bracket.json',
-        foreground: bracketColor,
-        fontStyle: 'bold',
-      },
-      { token: 'delimiter.colon.json', foreground: valueColor },
-      { token: 'delimiter.comma.json', foreground: bracketColor },
-    ],
-    colors: {
-      'editor.background': `#${editorBackground}`,
-      'editor.foreground': '#ffffff',
-      'editorLineNumber.foreground': `#${lineNumberColor}`,
-      'editor.selectionBackground': '#404040',
-      'editor.lineHighlightBackground': '#2d2d2d',
-      'editorBracketHighlight.foreground1': `#${bracketColor}`,
-      'editorBracketHighlight.foreground2': `#${bracketColor}`,
-      'editorBracketHighlight.foreground3': `#${bracketColor}`,
-      'editorBracketHighlight.foreground4': `#${bracketColor}`,
-      'editorBracketHighlight.foreground5': `#${bracketColor}`,
-      'editorBracketHighlight.foreground6': `#${bracketColor}`,
-      'editorBracketPairGuide.activeBackground1': `#${bracketColor}`,
-      'editorBracketPairGuide.activeBackground2': `#${bracketColor}`,
-      'editorBracketPairGuide.activeBackground3': `#${bracketColor}`,
-      'editorBracketPairGuide.activeBackground4': `#${bracketColor}`,
-      'editorBracketPairGuide.activeBackground5': `#${bracketColor}`,
-      'editorBracketPairGuide.activeBackground6': `#${bracketColor}`,
-      'editorBracketHighlight.unexpectedBracket.foreground': `#${bracketColor}`,
-      // Theme-aware scrollbar sliders — matches the app-wide native scrollbars
-      // defined in `_scrollbars.scss`.
-      'scrollbarSlider.background': '#ffffff26',
-      'scrollbarSlider.hoverBackground': `#${themeColor}66`,
-      'scrollbarSlider.activeBackground': `#${themeColor}99`,
-    },
-  });
+  // Monaco themes are global: preserve request/response XML and array rules.
+  defineRestbroJsonTheme();
   monaco.editor.setTheme('restbro-json');
   themeRegistered = true;
 }
@@ -143,7 +89,8 @@ const JsonEditor = forwardRef<JsonEditorRef, JsonEditorProps>(
 
     const scheduleValidate = useCallback(
       (text: string) => {
-        if (validationTimerRef.current) clearTimeout(validationTimerRef.current);
+        if (validationTimerRef.current)
+          clearTimeout(validationTimerRef.current);
         validationTimerRef.current = setTimeout(() => validateJson(text), 200);
       },
       [validateJson]

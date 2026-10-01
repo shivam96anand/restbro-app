@@ -22,6 +22,7 @@ export class MonacoXmlEditor {
   private container: HTMLElement;
   private onChange: (value: string) => void;
   private readOnly: boolean;
+  private themeChangeHandler = () => this.applyTheme();
 
   constructor(options: MonacoXmlEditorOptions) {
     this.container = options.container;
@@ -84,7 +85,7 @@ export class MonacoXmlEditor {
       this.onChange(this.editor?.getValue() || '');
     });
 
-    document.addEventListener('theme-changed', () => this.applyTheme());
+    document.addEventListener('theme-changed', this.themeChangeHandler);
   }
 
   public getValue(): string {
@@ -188,6 +189,7 @@ export class MonacoXmlEditor {
   }
 
   public dispose(): void {
+    document.removeEventListener('theme-changed', this.themeChangeHandler);
     if (this.editor) {
       this.editor.dispose();
       this.editor = null;

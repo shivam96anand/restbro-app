@@ -18,6 +18,7 @@ export class RequestFormHandler {
   private onRequestUpdate: (updates: Partial<ApiRequest>) => void;
   private variableHandler: VariableContextHandler;
   private uiHandler: FormUIHandler;
+  private formVersion = 0;
 
   constructor(onRequestUpdate: (updates: Partial<ApiRequest>) => void) {
     this.onRequestUpdate = onRequestUpdate;
@@ -60,7 +61,10 @@ export class RequestFormHandler {
       // on blur rather than per keystroke so typing "?a=1" isn't torn apart
       // character by character.
       urlInput.addEventListener('paste', () => {
-        setTimeout(() => this.extractQueryToParams(urlInput), 0);
+        const version = this.formVersion;
+        setTimeout(() => {
+          if (version === this.formVersion) this.extractQueryToParams(urlInput);
+        }, 0);
       });
       urlInput.addEventListener('blur', () => {
         this.extractQueryToParams(urlInput);
@@ -223,6 +227,7 @@ export class RequestFormHandler {
   }
 
   loadBasicRequestData(request: ApiRequest): void {
+    this.formVersion++;
     const methodSelect = document.getElementById(
       'request-method'
     ) as HTMLSelectElement;
@@ -236,6 +241,7 @@ export class RequestFormHandler {
   }
 
   clearBasicForm(): void {
+    this.formVersion++;
     const methodSelect = document.getElementById(
       'request-method'
     ) as HTMLSelectElement;

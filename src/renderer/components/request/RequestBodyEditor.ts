@@ -68,6 +68,7 @@ export class RequestBodyEditor {
    * loading one request's body cannot overwrite another request in the collection.
    */
   private loadingDepth = 0;
+  private bodyVersion = 0;
   private readonly formatContentTypes: Record<BodyFormat, string> = {
     json: 'application/json',
     xml: 'application/xml',
@@ -90,6 +91,7 @@ export class RequestBodyEditor {
    * suppressed until the matching endLoad() call.
    */
   public beginLoad(): void {
+    if (this.loadingDepth === 0) this.bodyVersion++;
     this.loadingDepth++;
   }
 
@@ -435,10 +437,8 @@ export class RequestBodyEditor {
     // Keep the user's chosen font size across editor switches.
     this.applyFontSize();
 
-    // Focus the Monaco editor
-    setTimeout(() => {
-      this.monacoEditor?.focus();
-    }, 100);
+    // Loading a request must not steal focus from a subsequent request.
+    if (!this.isLoadingBody) this.monacoEditor.focus();
   }
 
   private switchToMonacoXmlEditor(initialValue: string = ''): void {
@@ -484,9 +484,7 @@ export class RequestBodyEditor {
 
     this.applyFontSize();
 
-    setTimeout(() => {
-      this.monacoXmlEditor?.focus();
-    }, 100);
+    if (!this.isLoadingBody) this.monacoXmlEditor.focus();
   }
 
   private switchToTextareaEditor(): void {
@@ -1042,7 +1040,13 @@ export class RequestBodyEditor {
       this.monacoXmlEditor = null;
     }
 
-    // Clear form-data fields
+    // Clear hidden text too: enabling a body on the next request must start empty.
+    const textarea = this.container.querySelector(
+      '#request-body'
+    ) as HTMLTextAreaElement | null;
+    if (textarea) textarea.value = '';
+    const overlay = this.container.querySelector('#syntax-highlight-overlay');
+    if (overlay) overlay.textContent = '';
     this.formDataFields = [];
 
     const bodyTypeSelect = this.container.querySelector(
@@ -1078,6 +1082,7 @@ export class RequestBodyEditor {
   }
 
   public destroy(): void {
+    this.bodyVersion++;
     // Cleanup Monaco editors
     if (this.monacoEditor) {
       this.monacoEditor.dispose();
@@ -1224,9 +1229,20 @@ export class RequestBodyEditor {
         fileBtn.classList.add('has-file');
       }
 
+      let fileSelection = 0;
       fileBtn.addEventListener('click', async () => {
+        const selection = ++fileSelection;
+        const version = this.bodyVersion;
         try {
           const result = await (window as any).restbro.files.pickForUpload();
+          if (
+            version !== this.bodyVersion ||
+            selection !== fileSelection ||
+            !fileBtn.isConnected ||
+            this.formDataFields[index] !== field ||
+            field.type !== 'file'
+          )
+            return;
           if (!result.canceled && result.filePath) {
             this.formDataFields[index].value = result.filePath;
             this.formDataFields[index].fileName = result.fileName;
