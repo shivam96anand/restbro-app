@@ -1,4 +1,4 @@
-import { resolveSystemVariable } from '../../../shared/system-variables';
+import { resolveTemplate } from './request-variable-resolver';
 
 /**
  * VariableResolver - Handles resolution of variables in strings
@@ -13,7 +13,9 @@ export class VariableResolver {
    */
   async resolveConfig(
     config: Record<string, string>,
-    collectionId?: string
+    collectionId?: string,
+    requestVars?: Record<string, string>,
+    requestId?: string
   ): Promise<Record<string, string>> {
     try {
       // Get current app state
@@ -26,17 +28,15 @@ export class VariableResolver {
           )
         : undefined;
 
+      const localVariables =
+        requestVars ||
+        state.openTabs?.find((tab: any) => tab.request?.id === requestId)
+          ?.request.variables ||
+        {};
       const globals = state.globals || { variables: {} };
 
       // Build folder variables from collectionId
       const folderVars = this.buildFolderVars(collectionId, state.collections);
-
-      console.log('[VariableResolver] Folder variables:', folderVars);
-      console.log(
-        '[VariableResolver] Environment variables:',
-        activeEnvironment?.variables
-      );
-      console.log('[VariableResolver] Global variables:', globals.variables);
 
       // Resolve each field in the config
       const resolvedConfig: Record<string, string> = {};
@@ -46,14 +46,15 @@ export class VariableResolver {
           value,
           folderVars,
           activeEnvironment?.variables || {},
-          globals.variables
+          globals.variables,
+          localVariables
         );
       }
 
       return resolvedConfig;
     } catch (error) {
       console.error('[VariableResolver] Error resolving variables:', error);
-      return config; // Return original config if resolution fails
+      throw new Error('Could not resolve OAuth variables. Please try again.');
     }
   }
 
@@ -69,30 +70,14 @@ export class VariableResolver {
     input: string,
     folderVars: Record<string, string>,
     envVars: Record<string, string>,
-    globalVars: Record<string, string>
+    globalVars: Record<string, string>,
+    requestVars: Record<string, string> = {}
   ): string {
-    // Replace {{variableName}} with actual values
-    return input.replace(/\{\{([^}]+)\}\}/g, (match, varName) => {
-      const trimmedVar = varName.trim();
-
-      // Check precedence: env > folder > global
-      if (envVars[trimmedVar] !== undefined) {
-        return envVars[trimmedVar];
-      }
-      if (folderVars[trimmedVar] !== undefined) {
-        return folderVars[trimmedVar];
-      }
-      if (globalVars[trimmedVar] !== undefined) {
-        return globalVars[trimmedVar];
-      }
-
-      const systemValue = resolveSystemVariable(trimmedVar);
-      if (systemValue !== undefined) {
-        return systemValue;
-      }
-
-      // If not found, return the original placeholder
-      return match;
+    return resolveTemplate(input, {
+      requestVars,
+      folderVars,
+      envVars,
+      globalVars,
     });
   }
 

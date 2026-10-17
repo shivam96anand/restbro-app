@@ -450,12 +450,22 @@ export interface OAuthConfig {
   accessToken?: string;
   refreshToken?: string;
   expiresAt?: string;
+  issuedAt?: string;
+  credentials?: 'headers' | 'body';
+  resource?: string;
+  audience?: string;
+}
+
+export interface OAuthOperationOptions {
+  requestId?: string;
+  timeoutMs?: number;
 }
 
 export interface OAuthTokenResponse {
   accessToken: string;
   refreshToken?: string;
-  expiresIn: number;
+  expiresIn?: number;
+  issuedAt?: string;
   tokenType: string;
   scope?: string;
 }
@@ -476,8 +486,14 @@ export interface IpcChannels {
   ) => Collection;
   'collection:update': (id: string, updates: Partial<Collection>) => void;
   'collection:delete': (id: string) => void;
-  'oauth:start-flow': (config: OAuthConfig) => OAuthResult;
-  'oauth:refresh-token': (config: OAuthConfig) => OAuthResult;
+  'oauth:start-flow': (
+    config: OAuthConfig,
+    options?: OAuthOperationOptions
+  ) => OAuthResult;
+  'oauth:refresh-token': (
+    config: OAuthConfig,
+    options?: OAuthOperationOptions
+  ) => OAuthResult;
   'oauth:get-token-info': (config: OAuthConfig) => {
     isValid: boolean;
     expiresIn?: number;
@@ -694,6 +710,8 @@ export interface CurlExecuteResponse {
   time: number;
   size: number;
   parsed: CurlParsed;
+  /** Native cURL exit status, independent of the HTTP status. */
+  exitCode?: number;
   error?: string;
 }
 

@@ -26,6 +26,7 @@ export type OAuthTokenState =
 interface OAuthTokenLike {
   accessToken?: string;
   expiresAt?: string;
+  issuedAt?: string;
 }
 
 interface OAuthTokenStateOptions {
@@ -37,7 +38,7 @@ export function getOAuthTokenState(
   config: OAuthTokenLike | null | undefined,
   options: OAuthTokenStateOptions = {}
 ): OAuthTokenState {
-  if (!config?.accessToken) return 'missing';
+  if (!config?.accessToken?.trim()) return 'missing';
 
   const expiresAt = config.expiresAt
     ? Date.parse(config.expiresAt)
@@ -50,7 +51,13 @@ export function getOAuthTokenState(
   const now = options.now ?? Date.now();
   if (expiresAt <= now) return 'expired';
 
-  const skewMs = options.skewMs ?? OAUTH_TOKEN_REFRESH_SKEW_MS;
+  const issuedAt = Date.parse(config.issuedAt || '');
+  const lifetime = expiresAt - issuedAt;
+  const defaultSkew =
+    Number.isFinite(lifetime) && lifetime > 0
+      ? Math.min(OAUTH_TOKEN_REFRESH_SKEW_MS, lifetime / 10)
+      : OAUTH_TOKEN_REFRESH_SKEW_MS;
+  const skewMs = options.skewMs ?? defaultSkew;
   return expiresAt - now <= skewMs ? 'expiring' : 'reusable';
 }
 

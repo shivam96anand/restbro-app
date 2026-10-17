@@ -46,14 +46,15 @@ describe('oauth.ts', () => {
       expect(info.isValid).toBe(false);
     });
 
-    it('returns { isValid: false } when expiresAt is absent', () => {
+    it('reuses a token with unknown expiry', () => {
       const config = createConfig({
         accessToken: 'some-token',
         expiresAt: undefined,
       });
 
       const info = oauthManager.getTokenInfo(config);
-      expect(info.isValid).toBe(false);
+      expect(info.isValid).toBe(true);
+      expect(info.expiresIn).toBeUndefined();
     });
 
     it('returns { isValid: false } when token is expired', () => {

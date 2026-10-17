@@ -1,207 +1,194 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'events';
-
-// Mock http/https before importing the module
-const mockReqWrite = vi.fn();
-const mockReqEnd = vi.fn();
-const mockReqDestroy = vi.fn();
-
-function createMockReq() {
-  const emitter = new EventEmitter();
-  (emitter as any).write = mockReqWrite;
-  (emitter as any).end = mockReqEnd;
-  (emitter as any).destroy = mockReqDestroy;
-  return emitter;
-}
-
-function createMockResponse(
-  statusCode: number,
-  body: string,
-  headers: Record<string, string> = {},
-  statusMessage = 'OK'
-) {
-  const res = new EventEmitter();
-  (res as any).statusCode = statusCode;
-  (res as any).statusMessage = statusMessage;
-  (res as any).headers = { 'content-type': 'text/plain', ...headers };
-  (res as any).resume = vi.fn();
-  (res as any).pipe = vi.fn().mockReturnValue(res); // for zlib piping
-  return {
-    res,
-    emitBody: () => {
-      (res as any).emit('data', Buffer.from(body));
-      (res as any).emit('end');
-    },
-  };
-}
-
-vi.mock('http', () => ({
-  default: { request: vi.fn() },
-  request: vi.fn(),
+vi.mock('child_process', () => ({ spawn: vi.fn() }));
+vi.mock('fs/promises', () => ({
+  mkdtemp: vi.fn(),
+  readFile: vi.fn(),
+  stat: vi.fn(),
+  rm: vi.fn(),
 }));
+import { spawn } from 'child_process';
+import { mkdtemp, readFile, stat, rm } from 'fs/promises';
+import { executeCurl, cancelCurl, cancelAllCurl } from '../curl-executor';
 
-vi.mock('https', () => ({
-  default: { request: vi.fn() },
-  request: vi.fn(),
-}));
-
-import * as http from 'http';
-import * as https from 'https';
-import { executeCurl, cancelCurl } from '../curl-executor';
-
-describe('curl-executor.ts — executeCurl', () => {
+function childProcess() {
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new EventEmitter(),
+    stderr: new EventEmitter(),
+    kill: vi.fn(),
+  });
+  vi.mocked(spawn).mockReturnValue(
+    child as unknown as ReturnType<typeof spawn>
+  );
+  child.kill.mockImplementation(() => {
+    queueMicrotask(() => child.emit('close', null));
+    return true;
+  });
+  return child;
+}
+async function untilStarted() {
+  await vi.waitFor(() => expect(spawn).toHaveBeenCalled());
+}
+describe('native cURL execution', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(mkdtemp).mockResolvedValue('/tmp/restbro-curl-test');
+    vi.mocked(readFile).mockResolvedValue(
+      'HTTP/2 200\r\nContent-Type: text/plain\r\n\r\n'
+    );
+    vi.mocked(stat).mockResolvedValue({ size: 100 } as Awaited<
+      ReturnType<typeof stat>
+    >);
+    vi.mocked(rm).mockResolvedValue(undefined);
   });
-
-  it('returns an error response when no URL is found in the curl command', async () => {
-    const result = await executeCurl({
-      id: 'test-1',
-      rawCommand: 'curl -X GET',
+  it('uses an explicit executable and argument array, disables curlrc and restricts protocols', async () => {
+    const child = childProcess();
+    const pending = executeCurl({
+      id: 'native',
+      rawCommand: "curl -sS --url='https://example.test' --data-raw 'a  b\nc'",
     });
-
-    expect(result.id).toBe('test-1');
-    expect(result.status).toBe(0);
-    expect(result.error).toBe('No URL found in curl command');
+    await untilStarted();
+    const [executable, args, options] = vi.mocked(spawn).mock.calls[0];
+    expect(executable).toMatch(/curl(?:\.exe)?$/);
+    expect(args?.[0]).toBe('--disable');
+    expect(args).toContain('a  b\nc');
+    expect(args).toContain('=http,https');
+    expect(options).toMatchObject({
+      shell: false,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    child.stdout.emit('data', Buffer.from('response'));
+    child.stderr.emit('data', Buffer.from('RESTBRO_METRICS:200:0.1\n'));
+    child.emit('close', 0);
+    expect(await pending).toMatchObject({
+      status: 200,
+      statusText: 'OK',
+      body: 'response',
+      exitCode: 0,
+    });
+    expect(rm).toHaveBeenCalledWith('/tmp/restbro-curl-test', {
+      recursive: true,
+      force: true,
+    });
+    expect(cancelCurl('native')).toBe(false);
   });
-
-  it('executes a simple GET request and returns a well-shaped response', async () => {
-    const { res, emitBody } = createMockResponse(200, '{"ok":true}', {
-      'content-type': 'application/json',
+  it('returns a helpful missing-curl error without leaking argv', async () => {
+    const child = childProcess();
+    const pending = executeCurl({
+      id: 'missing',
+      rawCommand: 'curl https://example.test',
     });
-
-    vi.mocked(https.request).mockImplementation((_opts: any, cb: any) => {
-      const req = createMockReq();
-      // Defer response so event listeners are attached first
-      process.nextTick(() => {
-        cb(res);
-        emitBody();
-      });
-      return req as any;
+    await untilStarted();
+    child.emit(
+      'error',
+      Object.assign(new Error('secret argv'), { code: 'ENOENT' })
+    );
+    expect(await pending).toMatchObject({
+      status: 0,
+      error: expect.stringContaining('not found'),
     });
-
-    const result = await executeCurl({
-      id: 'test-2',
-      rawCommand: 'curl https://api.example.com/data',
-    });
-
-    expect(result.id).toBe('test-2');
-    expect(result.status).toBe(200);
-    expect(result.statusText).toBe('OK');
-    expect(result.body).toBe('{"ok":true}');
-    expect(result.headers['content-type']).toBe('application/json');
-    expect(result.parsed.method).toBe('GET');
-    expect(result.parsed.url).toBe('https://api.example.com/data');
-    expect(typeof result.time).toBe('number');
-    expect(typeof result.size).toBe('number');
-    expect(result.error).toBeUndefined();
+    expect(rm).toHaveBeenCalled();
   });
-
-  it('sends body data for POST requests', async () => {
-    const { res, emitBody } = createMockResponse(201, '{"id":1}');
-
-    vi.mocked(https.request).mockImplementation((_opts: any, cb: any) => {
-      const req = createMockReq();
-      process.nextTick(() => {
-        cb(res);
-        emitBody();
-      });
-      return req as any;
+  it('keeps an HTTP error body alongside curl’s exit status and hides raw stderr', async () => {
+    const child = childProcess();
+    vi.mocked(readFile).mockResolvedValue(
+      'HTTP/1.1 422\r\nContent-Type: application/json\r\n\r\n'
+    );
+    const pending = executeCurl({
+      id: 'fail-body',
+      rawCommand: 'curl --fail-with-body https://example.test',
     });
-
-    const result = await executeCurl({
-      id: 'test-3',
-      rawCommand: `curl -X POST -d '{"name":"test"}' https://api.example.com/users`,
+    await untilStarted();
+    child.stdout.emit('data', Buffer.from('{"error":"validation"}'));
+    child.stderr.emit(
+      'data',
+      Buffer.from('secret-token\nRESTBRO_METRICS:422:0.1\n')
+    );
+    child.emit('close', 22);
+    const result = await pending;
+    expect(result).toMatchObject({
+      status: 422,
+      body: '{"error":"validation"}',
+      exitCode: 22,
     });
-
-    expect(result.status).toBe(201);
-    expect(mockReqWrite).toHaveBeenCalledWith('{"name":"test"}');
-    expect(mockReqEnd).toHaveBeenCalled();
+    expect(result.error).not.toContain('secret-token');
   });
-
-  it('uses http module for http:// URLs', async () => {
-    const { res, emitBody } = createMockResponse(200, 'ok');
-
-    vi.mocked(http.request).mockImplementation((_opts: any, cb: any) => {
-      const req = createMockReq();
-      process.nextTick(() => {
-        cb(res);
-        emitBody();
-      });
-      return req as any;
+  it('cancels an active process and settles the promise', async () => {
+    const child = childProcess();
+    const pending = executeCurl({
+      id: 'cancel',
+      rawCommand: 'curl https://example.test',
     });
-
-    await executeCurl({
-      id: 'test-4',
-      rawCommand: 'curl http://localhost:3000/api',
-    });
-
-    expect(http.request).toHaveBeenCalled();
-    expect(https.request).not.toHaveBeenCalled();
+    await untilStarted();
+    expect(cancelCurl('cancel')).toBe(true);
+    expect(await pending).toMatchObject({ status: 0, statusText: 'Cancelled' });
+    expect(child.kill).toHaveBeenCalled();
   });
-
-  it('handles request errors gracefully', async () => {
-    vi.mocked(https.request).mockImplementation((_opts: any, _cb: any) => {
-      const req = createMockReq();
-      process.nextTick(() => {
-        req.emit('error', new Error('ECONNREFUSED'));
-      });
-      return req as any;
+  it('cancels while preparing without starting a process', async () => {
+    let prepare!: (value: string) => void;
+    vi.mocked(mkdtemp).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          prepare = resolve;
+        })
+    );
+    const pending = executeCurl({
+      id: 'prepare',
+      rawCommand: 'curl https://example.test',
     });
-
-    const result = await executeCurl({
-      id: 'test-5',
-      rawCommand: 'curl https://api.example.com/fail',
-    });
-
-    expect(result.id).toBe('test-5');
-    expect(result.status).toBe(0);
-    expect(result.statusText).toBe('Error');
-    expect(result.error).toBe('ECONNREFUSED');
+    expect(cancelCurl('prepare')).toBe(true);
+    prepare('/tmp/restbro-curl-test');
+    expect(await pending).toMatchObject({ statusText: 'Cancelled' });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(rm).toHaveBeenCalled();
   });
-
-  it('returns parsed curl structure in every response', async () => {
-    const { res, emitBody } = createMockResponse(200, '');
-
-    vi.mocked(https.request).mockImplementation((_opts: any, cb: any) => {
-      const req = createMockReq();
-      process.nextTick(() => {
-        cb(res);
-        emitBody();
-      });
-      return req as any;
+  it('rejects unsupported options and missing URLs before spawning', async () => {
+    expect(
+      await executeCurl({ id: 'bad', rawCommand: 'curl --config /tmp/config' })
+    ).toMatchObject({ status: 0, statusText: 'Blocked' });
+    expect(
+      await executeCurl({ id: 'no-url', rawCommand: 'curl -X GET' })
+    ).toMatchObject({ error: 'No URL found in curl command' });
+    expect(spawn).not.toHaveBeenCalled();
+  });
+  it('awaits cancellation and temporary-file cleanup on shutdown', async () => {
+    const child = childProcess();
+    const pending = executeCurl({
+      id: 'shutdown',
+      rawCommand: 'curl https://example.test',
     });
-
-    const result = await executeCurl({
-      id: 'test-6',
-      rawCommand:
-        "curl -X POST -H 'Content-Type: application/json' -d '{\"a\":1}' https://api.example.com/data -k",
+    await untilStarted();
+    await cancelAllCurl();
+    expect(child.kill).toHaveBeenCalledOnce();
+    expect(rm).toHaveBeenCalled();
+    expect(await pending).toMatchObject({ statusText: 'Cancelled' });
+  });
+  it('does not report successful HTTP execution without native metadata', async () => {
+    const child = childProcess();
+    const pending = executeCurl({
+      id: 'old-curl',
+      rawCommand: 'curl https://example.test',
     });
-
-    expect(result.parsed).toEqual({
-      method: 'POST',
-      url: 'https://api.example.com/data',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{"a":1}',
-      flags: ['-k'],
+    await untilStarted();
+    child.emit('close', 0);
+    expect(await pending).toMatchObject({
+      status: 0,
+      error: expect.stringContaining('metadata'),
     });
   });
-
-  it('catches URL parse errors and returns an error response', async () => {
-    const result = await executeCurl({
-      id: 'test-7',
-      rawCommand: 'curl ://invalid',
+  it('stops oversized responses and cleans up the process', async () => {
+    const child = childProcess();
+    const pending = executeCurl({
+      id: 'oversize',
+      rawCommand: 'curl https://example.test',
     });
-
-    expect(result.id).toBe('test-7');
-    expect(result.status).toBe(0);
-    expect(result.error).toBeDefined();
-  });
-});
-
-describe('curl-executor.ts — cancelCurl', () => {
-  it('returns false when no active request exists for the given ID', () => {
-    const result = cancelCurl('nonexistent-id');
-    expect(result).toBe(false);
+    await untilStarted();
+    child.stdout.emit('data', Buffer.alloc(50 * 1024 * 1024 + 1));
+    expect(await pending).toMatchObject({
+      status: 0,
+      error: expect.stringContaining('50 MB'),
+    });
+    expect(child.kill).toHaveBeenCalledOnce();
+    expect(rm).toHaveBeenCalled();
   });
 });

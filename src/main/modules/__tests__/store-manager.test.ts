@@ -22,7 +22,7 @@ vi.mock('fs/promises', () => ({
 import { existsSync, readdirSync, chmodSync } from 'fs';
 import { readFile, writeFile } from 'fs/promises';
 import { storeManager } from '../store-manager';
-import { HISTORY_ITEM_BODY_LIMIT } from '../../../shared/history-persistence';
+import { ApiResponse, HistoryItem } from '../../../shared/types';
 
 describe('store-manager.ts', () => {
   beforeEach(() => {
@@ -193,7 +193,7 @@ describe('store-manager.ts', () => {
       ]);
     });
 
-    it('sanitizes tab responses: clamps large body to 5MB', async () => {
+    it('preserves complete large tab responses', async () => {
       vi.mocked(existsSync).mockReturnValue(false);
       vi.mocked(writeFile).mockResolvedValue(undefined);
 
@@ -227,7 +227,7 @@ describe('store-manager.ts', () => {
       });
 
       const state = storeManager.getState();
-      expect(state.openTabs[0].response!.body.length).toBe(5_000_000);
+      expect(state.openTabs[0].response!.body).toBe(largeBody);
     });
 
     it('sanitizes history responses: preserves normal-sized response body', async () => {
@@ -265,13 +265,13 @@ describe('store-manager.ts', () => {
       expect(state.history[0].response.body).toBe('some response body');
     });
 
-    it('sanitizes history responses: strips body exceeding the per-item cap', async () => {
+    it('preserves history bodies exceeding the former per-item cap', async () => {
       vi.mocked(existsSync).mockReturnValue(false);
       vi.mocked(writeFile).mockResolvedValue(undefined);
 
       await storeManager.initialize();
 
-      const largeBody = 'x'.repeat(HISTORY_ITEM_BODY_LIMIT + 1);
+      const largeBody = 'x'.repeat(5_000_001);
       storeManager.setState({
         history: [
           {
@@ -298,11 +298,73 @@ describe('store-manager.ts', () => {
       });
 
       const state = storeManager.getState();
-      expect(state.history[0].response.body).toBe('');
+      expect(state.history[0].response.body).toBe(largeBody);
     });
   });
 
   describe('flush', () => {
+    it('round-trips the latest 100 full responses and large tab bodies through JSON', async () => {
+      const largeBody = 'x'.repeat(6_000_000);
+      const response: ApiResponse = {
+        status: 200,
+        statusText: 'OK',
+        headers: { 'content-type': 'text/plain' },
+        body: largeBody,
+        time: 50,
+        size: largeBody.length,
+        timestamp: Date.now(),
+      };
+      // Four large bodies exceed both former persistence limits.
+      const history: HistoryItem[] = Array.from({ length: 101 }, (_, i) => ({
+        id: `h-${i}`,
+        request: {
+          id: `r-${i}`,
+          name: `R${i}`,
+          method: 'GET',
+          url: '/',
+          headers: {},
+        },
+        response: { ...response, body: i < 4 ? largeBody : `body-${i}` },
+        timestamp: new Date(2026, 0, 1, 0, 0, 101 - i),
+      }));
+      const openTabs = [
+        {
+          id: 'tab1',
+          name: 'Test',
+          request: history[0].request,
+          response,
+          restResponse: response,
+          soapResponse: response,
+          isModified: false,
+        },
+      ];
+
+      vi.mocked(existsSync).mockReturnValue(true);
+      vi.mocked(readFile).mockResolvedValue(
+        JSON.stringify({ history, openTabs })
+      );
+      await storeManager.initialize();
+      expect(storeManager.getState().history).toHaveLength(100);
+
+      storeManager.setState({ history, openTabs });
+      await storeManager.flush();
+      const savedJson = vi.mocked(writeFile).mock.calls.at(-1)![1] as string;
+
+      vi.mocked(readFile).mockResolvedValue(savedJson);
+      await storeManager.initialize();
+
+      const restored = storeManager.getState();
+      expect(restored.history).toHaveLength(100);
+      expect(restored.history[0].id).toBe('h-0');
+      expect(restored.history[99].id).toBe('h-99');
+      restored.history.forEach((item, i) => {
+        expect(item.response).toEqual(history[i].response);
+      });
+      expect(restored.openTabs[0].response).toEqual(response);
+      expect(restored.openTabs[0].restResponse).toEqual(response);
+      expect(restored.openTabs[0].soapResponse).toEqual(response);
+    });
+
     it('writes immediately without waiting for debounce', async () => {
       vi.mocked(existsSync).mockReturnValue(false);
       vi.mocked(writeFile).mockResolvedValue(undefined);

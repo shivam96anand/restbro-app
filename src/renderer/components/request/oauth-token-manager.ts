@@ -5,147 +5,76 @@ import { RequestEditorsManager } from './request-editors-manager';
 
 export type UpdateRequestFn = (request: ApiRequest, auth: RequestAuth) => void;
 
-/**
- * Manages OAuth token acquisition, refresh, and validation
- */
 export class OAuthTokenManager {
-  private editorsManager: RequestEditorsManager;
-  private updateRequestAuth: UpdateRequestFn;
-
   constructor(
-    editorsManager: RequestEditorsManager,
-    updateRequestAuth: UpdateRequestFn
-  ) {
-    this.editorsManager = editorsManager;
-    this.updateRequestAuth = updateRequestAuth;
-  }
+    private editorsManager: RequestEditorsManager,
+    private updateRequestAuth: UpdateRequestFn
+  ) {}
 
-  /**
-   * Ensures a valid OAuth token exists on the request, refreshing or obtaining as needed
-   */
   async ensureValidToken(
     request: ApiRequest,
-    forceFresh: boolean
+    forceFresh = false,
+    assertActive?: () => void
   ): Promise<ApiRequest> {
-    if (!request.auth || request.auth.type !== 'oauth2') {
+    if (!this.canManageToken(request)) return request;
+    const auth = request.auth!;
+    if (!forceFresh && getOAuthTokenState(auth.config) === 'reusable')
       return request;
-    }
-
-    const requestToUpdate = { ...request, auth: request.auth };
-    const tokenState = getOAuthTokenState(requestToUpdate.auth.config);
-
-    // A token we already hold and that is not about to expire is reused as-is;
-    // only an explicit retry after an auth error (forceFresh) overrides that.
-    if (!forceFresh && tokenState === 'reusable') {
-      return requestToUpdate;
-    }
-
-    // Case 1: No token exists at all
-    if (tokenState === 'missing') {
-      const newAuth = await this.editorsManager.autoGetOAuthToken(
-        requestToUpdate.auth,
-        request.collectionId
+    const context = {
+      requestId: request.id,
+      requestVars: request.variables,
+      forceRefresh: forceFresh,
+      assertActive,
+    };
+    const refreshed = auth.config.refreshToken
+      ? await this.editorsManager.autoRefreshOAuthToken(
+          auth,
+          request.collectionId,
+          context
+        )
+      : null;
+    const generated =
+      refreshed ||
+      (await this.editorsManager.autoGetOAuthToken(
+        auth,
+        request.collectionId,
+        context
+      ));
+    if (!generated)
+      throw new Error(
+        'Failed to obtain OAuth token. Please check your configuration.'
       );
-      if (newAuth) {
-        requestToUpdate.auth = { ...newAuth, type: 'oauth2' };
-        this.updateRequestAuth(request, { ...newAuth, type: 'oauth2' });
-      } else {
-        throw new Error(
-          'Failed to obtain OAuth token. Please check your configuration.'
-        );
-      }
-      return requestToUpdate;
+    const updatedAuth: RequestAuth = {
+      type: 'oauth2',
+      config: { ...generated.config },
+    };
+    assertActive?.();
+    if (getOAuthTokenState(updatedAuth.config, { skewMs: 0 }) === 'expired') {
+      throw new Error(
+        'The authorization server returned an already expired token.'
+      );
     }
-
-    // Case 2: token is expired/expiring (or the caller forced a fresh one).
-    // Try to refresh first if we have a refresh token
-    const refreshedAuth = await this.editorsManager.autoRefreshOAuthToken(
-      requestToUpdate.auth,
-      request.collectionId
-    );
-
-    if (refreshedAuth) {
-      requestToUpdate.auth = { ...refreshedAuth, type: 'oauth2' };
-      this.updateRequestAuth(request, { ...refreshedAuth, type: 'oauth2' });
-      return requestToUpdate;
-    }
-
-    // Refresh failed or no refresh token - get a new token
-    const newAuth = await this.editorsManager.autoGetOAuthToken(
-      requestToUpdate.auth,
-      request.collectionId
-    );
-    if (!newAuth) {
-      throw new Error('Failed to refresh or obtain new OAuth token.');
-    }
-
-    requestToUpdate.auth = { ...newAuth, type: 'oauth2' };
-    this.updateRequestAuth(request, { ...newAuth, type: 'oauth2' });
-
-    return requestToUpdate;
+    this.updateRequestAuth(request, updatedAuth);
+    return { ...request, auth: updatedAuth };
   }
 
-  /**
-   * Forces a token refresh after an authentication error
-   */
-  async forceRefresh(request: ApiRequest): Promise<ApiRequest | null> {
-    if (!request.auth || request.auth.type !== 'oauth2') {
-      return null;
-    }
-
-    console.log('Forcing token refresh after auth error...');
-
-    // Try refresh first
-    const refreshedAuth = await this.editorsManager.autoRefreshOAuthToken(
-      request.auth,
-      request.collectionId
-    );
-
-    if (refreshedAuth) {
-      const updatedRequest = {
-        ...request,
-        auth: { ...refreshedAuth, type: 'oauth2' } as RequestAuth,
-      };
-      this.updateRequestAuth(request, { ...refreshedAuth, type: 'oauth2' });
-      return updatedRequest;
-    }
-
-    // If refresh failed, get new token
-    const newAuth = await this.editorsManager.autoGetOAuthToken(
-      request.auth,
-      request.collectionId
-    );
-
-    if (newAuth) {
-      const updatedRequest = {
-        ...request,
-        auth: { ...newAuth, type: 'oauth2' } as RequestAuth,
-      };
-      this.updateRequestAuth(request, { ...newAuth, type: 'oauth2' });
-      return updatedRequest;
-    }
-
-    return null;
+  async forceRefresh(
+    request: ApiRequest,
+    assertActive?: () => void
+  ): Promise<ApiRequest | null> {
+    return this.canManageToken(request)
+      ? this.ensureValidToken(request, true, assertActive)
+      : null;
   }
 
-  /**
-   * Checks if the error indicates an authentication failure
-   */
   isAuthError(errorMessage: string): boolean {
-    const message = errorMessage.toLowerCase();
-    return (
-      message.includes('401') ||
-      message.includes('403') ||
-      message.includes('unauthorized') ||
-      message.includes('forbidden') ||
-      (message.includes('token') && message.includes('expir'))
+    // Permission failures (403) cannot be repaired by minting another token.
+    return /\b401\b|\bunauthorized\b|\binvalid_token\b|token.*expir/i.test(
+      errorMessage
     );
   }
 
-  /**
-   * Checks if OAuth token management is available for the request
-   */
   canManageToken(request: ApiRequest): boolean {
-    return !!(request.auth && request.auth.type === 'oauth2');
+    return request.auth?.type === 'oauth2';
   }
 }

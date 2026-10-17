@@ -187,7 +187,15 @@ export class OAuth2UIRenderer {
 
     if (authCodeFields) {
       authCodeFields.style.display =
-        grantType === 'authorization_code' ? 'block' : 'none';
+        grantType === 'authorization_code' || grantType === 'device_code'
+          ? 'block'
+          : 'none';
+      const redirectField = authCodeFields
+        .querySelector('[data-field="redirectUri"]')
+        ?.closest('.oauth-field') as HTMLElement | null;
+      if (redirectField)
+        redirectField.style.display =
+          grantType === 'authorization_code' ? 'block' : 'none';
     }
   }
 

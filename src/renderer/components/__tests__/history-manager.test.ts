@@ -3,7 +3,6 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { HistoryManager } from '../history-manager';
-import { HISTORY_TOTAL_BODY_BUDGET } from '../../../shared/history-persistence';
 import { ApiRequest, ApiResponse } from '../../../shared/types';
 
 function makeRequest(overrides: Partial<ApiRequest> = {}): ApiRequest {
@@ -228,14 +227,14 @@ describe('HistoryManager', () => {
       expect(hm.getHistory()[0].response.body).toHaveLength(bigBody.length);
     });
 
-    it('strips bodies of older items once the memory budget is used up', () => {
-      const chunk = 'x'.repeat(HISTORY_TOTAL_BODY_BUDGET / 2 + 1);
+    it('keeps older bodies when history exceeds the former memory budget', () => {
+      const chunk = 'x'.repeat(10_000_001);
       hm.addToHistory(makeRequest({ id: 'a' }), makeResponse({ body: chunk }));
       hm.addToHistory(makeRequest({ id: 'b' }), makeResponse({ body: chunk }));
 
       const history = hm.getHistory();
       expect(history[0].response.body).toHaveLength(chunk.length);
-      expect(history[1].response.body).toBe('');
+      expect(history[1].response.body).toBe(chunk);
     });
   });
 

@@ -1,3 +1,4 @@
+import { OAuthTokenContext } from './OAuth2Manager';
 import {
   ApiRequest,
   KeyValuePair,
@@ -193,9 +194,14 @@ export class RequestEditorsManager {
   }
 
   private handleHeaderSync(headers: Record<string, string>): void {
-    // Update headers in the headers manager
+    // Legacy editors must respect explicit headers just like the body editor.
     Object.entries(headers).forEach(([key, value]) => {
-      this.headersManager.updateHeader(key, value);
+      if (
+        key.toLowerCase() === 'content-type' &&
+        !this.isContentTypeSyncEnabled
+      )
+        return;
+      this.headersManager.syncDefaultHeader(key, value);
     });
   }
 
@@ -495,9 +501,14 @@ export class RequestEditorsManager {
       type: string;
       config: Record<string, string>;
     },
-    collectionId?: string
+    collectionId?: string,
+    context?: OAuthTokenContext
   ): Promise<{ type: string; config: Record<string, string> } | null> {
-    return this.authConfigManager.autoRefreshOAuthToken(auth, collectionId);
+    return this.authConfigManager.autoRefreshOAuthToken(
+      auth,
+      collectionId,
+      context
+    );
   }
 
   async autoGetOAuthToken(
@@ -505,9 +516,14 @@ export class RequestEditorsManager {
       type: string;
       config: Record<string, string>;
     },
-    collectionId?: string
+    collectionId?: string,
+    context?: OAuthTokenContext
   ): Promise<{ type: string; config: Record<string, string> } | null> {
-    return this.authConfigManager.autoGetOAuthToken(auth, collectionId);
+    return this.authConfigManager.autoGetOAuthToken(
+      auth,
+      collectionId,
+      context
+    );
   }
 
   updateOAuthStatus(
@@ -558,10 +574,6 @@ export class RequestEditorsManager {
   private syncContentTypeHeader(contentType?: string | null): void {
     if (!this.headersManager) return;
 
-    if (contentType) {
-      this.headersManager.updateHeader('Content-Type', contentType);
-    } else {
-      this.headersManager.removeHeader('Content-Type');
-    }
+    this.headersManager.syncDefaultHeader('Content-Type', contentType);
   }
 }

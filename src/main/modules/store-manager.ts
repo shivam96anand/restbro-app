@@ -23,8 +23,6 @@ import {
   NotepadState,
   MockServersState,
   RequestSettings,
-  RequestTab,
-  ApiResponse,
 } from '../../shared/types';
 import { DEFAULT_BODY_FONT_SIZE } from '../../shared/constants';
 import { sanitizeHistoryForPersistence } from '../../shared/history-persistence';
@@ -249,13 +247,6 @@ class StoreManager {
   ): Partial<AppState> {
     const next: Partial<AppState> = { ...updates };
 
-    if (updates.openTabs) {
-      next.openTabs = updates.openTabs.map((tab: RequestTab) => ({
-        ...tab,
-        response: this.sanitizeTabResponse(tab.response),
-      }));
-    }
-
     if (updates.history) {
       next.history = sanitizeHistoryForPersistence(updates.history);
     }
@@ -286,20 +277,6 @@ class StoreManager {
         : right,
       leftTruncated,
       rightTruncated,
-    };
-  }
-
-  // For open tabs: preserve body up to 5 MB so large JSON remains valid after restart
-  private sanitizeTabResponse(response?: ApiResponse): ApiResponse | undefined {
-    if (!response) return undefined;
-
-    const MAX_BODY_CHARS = 5_000_000; // ~5 MB
-    return {
-      ...response,
-      body:
-        response.body.length > MAX_BODY_CHARS
-          ? response.body.slice(0, MAX_BODY_CHARS)
-          : response.body,
     };
   }
 

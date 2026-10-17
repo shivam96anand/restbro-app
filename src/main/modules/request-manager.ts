@@ -18,7 +18,7 @@ import {
   DEFAULT_MAX_RESPONSE_BYTES,
 } from '../../shared/constants';
 import { resolveStatusText } from '../../shared/http-status';
-import { getOAuthTokenState } from '../../shared/oauth-token-state';
+import { ensureRequestOAuth } from './request-oauth';
 
 /**
  * Decide the default scheme for a protocol-less URL.
@@ -82,6 +82,7 @@ function detectScheme(rawUrl: string): string {
 }
 
 class RequestManager {
+  private preparingRequests = new Map<string, { cancelled: boolean }>();
   private activeRequests = new Map<
     string,
     { req: http.ClientRequest; reject: (err: Error) => void }
@@ -140,8 +141,8 @@ class RequestManager {
       auth: resolvedRequest.auth,
     };
 
-    // Handle OAuth token refresh if needed
-    const updatedRequest = await this.handleOAuthRefresh(requestWithResolved);
+    // Validate unresolved inputs before contacting either endpoint.
+    let updatedRequest = requestWithResolved;
 
     // Check for unresolved variables across URL, headers, body, and auth
     // before attempting the request. Previously only the URL was scanned, so
@@ -192,6 +193,15 @@ class RequestManager {
         size: Buffer.byteLength(errorBody),
         timestamp: endTime,
       });
+    }
+
+    const preparation = { cancelled: false };
+    this.preparingRequests.set(requestId, preparation);
+    try {
+      updatedRequest = await ensureRequestOAuth(requestWithResolved);
+      if (preparation.cancelled) throw new Error('Request cancelled by user');
+    } finally {
+      this.preparingRequests.delete(requestId);
     }
 
     return new Promise<ApiResponse>((resolve, reject) => {
@@ -460,6 +470,12 @@ class RequestManager {
   }
 
   cancelRequest(requestId: string): boolean {
+    const preparation = this.preparingRequests.get(requestId);
+    if (preparation) {
+      preparation.cancelled = true;
+      oauthManager.cancelAll(requestId);
+      return true;
+    }
     const active = this.activeRequests.get(requestId);
 
     if (!active) {
@@ -743,48 +759,6 @@ class RequestManager {
       size: Buffer.byteLength(errorBody),
       timestamp: endTime,
     });
-  }
-
-  private async handleOAuthRefresh(request: ApiRequest): Promise<ApiRequest> {
-    if (!request.auth || request.auth.type !== 'oauth2') {
-      return request;
-    }
-
-    // Only spend a round-trip when the token we hold cannot carry the request.
-    if (getOAuthTokenState(request.auth.config) === 'reusable') {
-      return request;
-    }
-
-    if (request.auth.config.refreshToken) {
-      try {
-        const refreshResult = await oauthManager.refreshToken(
-          request.auth.config as any
-        );
-
-        if (refreshResult.success && refreshResult.data) {
-          return {
-            ...request,
-            auth: {
-              ...request.auth,
-              config: {
-                ...request.auth.config,
-                accessToken: refreshResult.data.accessToken,
-                refreshToken:
-                  refreshResult.data.refreshToken ||
-                  request.auth.config.refreshToken,
-                expiresAt: new Date(
-                  Date.now() + refreshResult.data.expiresIn * 1000
-                ).toISOString(),
-              },
-            },
-          };
-        }
-      } catch (error) {
-        // OAuth refresh failed - continue with existing token
-      }
-    }
-
-    return request;
   }
 }
 

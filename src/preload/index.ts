@@ -286,12 +286,22 @@ interface OAuthConfig {
   accessToken?: string;
   refreshToken?: string;
   expiresAt?: string;
+  issuedAt?: string;
+  credentials?: 'headers' | 'body';
+  resource?: string;
+  audience?: string;
+}
+
+interface OAuthOperationOptions {
+  requestId?: string;
+  timeoutMs?: number;
 }
 
 interface OAuthTokenResponse {
   accessToken: string;
   refreshToken?: string;
-  expiresIn: number;
+  expiresIn?: number;
+  issuedAt?: string;
   tokenType: string;
   scope?: string;
 }
@@ -519,16 +529,24 @@ const restbroAPI = {
   },
 
   oauth: {
-    startFlow: (config: OAuthConfig): Promise<OAuthResult> =>
-      ipcRenderer.invoke(IPC_CHANNELS.OAUTH_START_FLOW, config),
-    refreshToken: (config: OAuthConfig): Promise<OAuthResult> =>
-      ipcRenderer.invoke(IPC_CHANNELS.OAUTH_REFRESH_TOKEN, config),
+    startFlow: (
+      config: OAuthConfig,
+      options?: OAuthOperationOptions
+    ): Promise<OAuthResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.OAUTH_START_FLOW, config, options),
+    refreshToken: (
+      config: OAuthConfig,
+      options?: OAuthOperationOptions
+    ): Promise<OAuthResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.OAUTH_REFRESH_TOKEN, config, options),
     getTokenInfo: (
       config: OAuthConfig
     ): Promise<{ isValid: boolean; expiresIn?: number }> =>
       ipcRenderer.invoke(IPC_CHANNELS.OAUTH_GET_TOKEN_INFO, config),
-    cancelAll: (): Promise<{ ok: boolean; cancelled: boolean }> =>
-      ipcRenderer.invoke(IPC_CHANNELS.OAUTH_CANCEL_ALL),
+    cancelAll: (
+      requestId?: string
+    ): Promise<{ ok: boolean; cancelled: boolean }> =>
+      ipcRenderer.invoke(IPC_CHANNELS.OAUTH_CANCEL_ALL, requestId),
   },
 
   files: {

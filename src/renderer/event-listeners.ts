@@ -101,9 +101,10 @@ export function setupEventListeners(deps: EventListenersDeps): void {
       const lastData = historyManager.getLastResponseForRequest(request.id);
 
       if (lastData && lastData.response.body) {
-        // Open tab with the last known state (request + response)
+        // Restore the response alongside the current saved request. History's
+        // request snapshot may predate edits to its URL, headers, or body.
         tabsManager.openRequestInTabWithResponse(
-          lastData.request,
+          request,
           lastData.response,
           collectionId
         );

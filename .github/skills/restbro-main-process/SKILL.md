@@ -71,9 +71,18 @@ Existing behaviour you must not casually change:
   ancestor wins) > globals** (`variables.ts`). Never override a user-supplied
   header; auto-set `Content-Type`/`Content-Length` only when absent.
   Cancellation is keyed by request id.
-- **OAuth** (`oauth.ts`) — auth code + PKCE, client credentials, device code.
-  Validate `state`; always destroy the auth `BrowserWindow`; refresh only when
-  expired; persist the updated config back to the request/collection.
+- **OAuth** — `oauth.ts` owns shared exchanges and cancellation by request id;
+  `oauth-http.ts` owns credential encoding, validation, redaction, and the
+  30-second deadline (including response bodies); `oauth-flows.ts` owns browser
+  and device flows. `request-oauth.ts` prepares tokens for ordinary requests and
+  load tests. Reuse valid tokens, renew expired/expiring tokens, and force one
+  renewal on an API 401. Refresh-token rotation and token issue time must survive
+  updates; missing expiry stays unknown. Only an invalid/expired refresh grant
+  falls back to a new grant. Pass `{ requestId }` through OAuth IPC options and
+  `cancelAll(requestId)` to cancel that request's work; omitting the id cancels
+  all consumers. Validate `state`, match callback origin/path, and always close
+  browser windows. Renderer updates must preserve credential templates and the
+  owning request's latest fields.
 - **AI** (`ai-engine.ts`) — local LLM at `http://localhost:9999` only. Stream
   chunks over IPC. Enforce `AI_MAX_CONTEXT_CHARS`. Never call a third-party AI service.
 - **Load test** (`loadtest-engine.ts`) — token-bucket RPM; report p50/p95/p99 and
@@ -99,9 +108,11 @@ Rules:
   a bad migration destroys real user data.
 - Never write files from the renderer. Route small UI state through the
   dedicated channels (`collections-state:*`, `jsonviewer-state:*`) or `store:set`.
-- Cap anything unbounded in `sanitizeUpdatesForPersistence()` (open-tab bodies
-  5 MB, json-compare 256 KB/side, history metadata only). New large payloads
-  need their own cap.
+- History retains the newest 100 entries with complete captured response bodies,
+  without per-response or cumulative body-size caps. Open tabs also preserve
+  complete responses, including REST/SOAP stashes. Enforce history count in
+  `sanitizeUpdatesForPersistence()` on both writes and loads. JSON Compare
+  remains capped at 256 KB/side.
 - Deleting or overwriting collections/requests requires explicit user confirmation.
 - `restoreLockUntil` intentionally drops writes during a Time Machine restore —
   don't "simplify" it away.
@@ -145,3 +156,16 @@ migrations, sanitizers, backup retention), `approved-paths.ts`,
 no longer matches the code, the code wins — fix the skill.
 
 Notepad uses an All Files picker, including scripts and unknown extensions. File associations include shell scripts and a fallback file association; byte decoding and the existing binary/size checks remain in `notepad-file-read.ts`.
+
+
+### cURL tab exception to the Node transport
+
+`curl-executor.ts` launches the fixed system cURL binary with `shell: false`.
+Keep `curl/options.ts` an explicit allowlist: HTTP(S), one URL, inline data only.
+Do not allow local file/config/output flags or replace the allowlist with native
+pass-through. Keep `--disable` first to suppress curlrc, enforce HTTP(S) redirect
+protocols, cap captured output, sanitize native diagnostics, and remove private
+temporary headers after every outcome. `cancelAllCurl()` waits for process and
+temporary-file cleanup during app shutdown. Ordinary API requests keep the Node
+transport. Adding a supported option requires checking its file/network side
+effects and extending the native parity and boundary tests.

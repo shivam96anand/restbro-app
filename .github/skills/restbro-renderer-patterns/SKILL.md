@@ -143,6 +143,16 @@ A `type: 'request'` collection carries **two** names — `collection.name`
 (sidebar) and `collection.request.name` (tab title). Any rename/duplicate must
 update both.
 
+Opening a saved collection request must use its current request data; history
+may restore the previous **response only**. Restore a historical request snapshot
+only for explicit history actions. Otherwise later auto-saves can overwrite the
+collection with an older URL, headers, or body.
+
+Body editors synchronize headers through `HeadersManager.syncDefaultHeader`.
+It may change only defaults it created in the current editor session; loaded
+headers and rows edited by the user take precedence, including custom JSON media
+types. Explicit header changes (for example SOAP configuration) use `updateHeader`.
+
 ## 6. React islands
 
 React + MUI is allowed **only** as an isolated island mounted by a vanilla

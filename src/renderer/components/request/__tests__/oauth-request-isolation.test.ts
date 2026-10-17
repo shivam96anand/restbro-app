@@ -116,7 +116,11 @@ describe('OAuth completion is isolated to its owning request', () => {
   async function finish(): Promise<void> {
     pending.resolve({
       type: 'oauth2',
-      config: { ...a.auth!.config, accessToken: 'dummy-token-A' },
+      config: {
+        ...a.auth!.config,
+        accessToken: 'dummy-token-A',
+        expiresAt: '2999-01-01',
+      },
     });
     await vi.waitFor(() => expect(send).toHaveBeenCalled());
   }

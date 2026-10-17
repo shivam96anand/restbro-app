@@ -119,7 +119,7 @@ Tests live in `__tests__/` folders next to the code (`src/main/modules/__tests__
 ### Persistence (`store-manager.ts`)
 - `database.json` with debounced writes; always `flush()` on shutdown.
 - Migrations are **additive**: merge loaded data into `defaultState`; never break older shapes.
-- Save **response metadata** (status, time, size) in history; avoid persisting huge bodies.
+- Save the latest 100 history entries with complete captured response bodies and metadata. Do not strip bodies by size; open-tab responses also survive restarts in full.
 - Don't delete or overwrite collections/requests without explicit user confirmation.
 
 ### Networking (`request-builder.ts`, `request-manager.ts`)

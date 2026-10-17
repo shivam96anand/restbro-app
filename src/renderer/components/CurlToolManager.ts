@@ -6,6 +6,8 @@
 
 import { MonacoJsonEditor } from './request/MonacoJsonEditor';
 import { MonacoXmlEditor } from './request/MonacoXmlEditor';
+import { curlDisplayUrl, curlDisplayParsed } from '../../shared/curl-display';
+import { redactHeaders } from '../../shared/redact';
 import { formatStatusLine } from '../../shared/http-status';
 
 interface CurlResponseSnapshot {
@@ -92,6 +94,8 @@ export class CurlToolManager {
                 id="curl-tool-input"
                 class="curl-tool__input"
                 spellcheck="false"
+                aria-label="cURL command"
+                title="Runs one HTTP(S) request using system cURL. Response headers appear below. Shell pipelines and file options require a terminal."
                 placeholder="Paste your cURL command here...&#10;&#10;Example:&#10;curl -X GET https://jsonplaceholder.typicode.com/posts/1 \\&#10;  -H 'Accept: application/json'"
               ></textarea>
             </div>
@@ -227,7 +231,9 @@ export class CurlToolManager {
     input?.addEventListener('keydown', (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault();
-        this.execute();
+        void this.execute();
+      } else if (e.key === 'Escape') {
+        void this.cancel();
       }
     });
 
@@ -239,6 +245,7 @@ export class CurlToolManager {
         '[data-tab="curl-tool"]'
       ) as HTMLElement | null;
       navBtn?.click();
+      this.startNewRequest();
       if (input) input.value = curlCommand;
     });
   }
@@ -272,11 +279,8 @@ export class CurlToolManager {
       const contentType =
         this.getHeaderValue(result.headers, 'content-type') || '';
 
-      if (result.error) {
-        this.showError(result.error);
-      } else {
-        this.showResponse(result);
-      }
+      if (result.status > 0 || result.body) this.showResponse(result);
+      if (result.error) this.showError(result.error);
 
       // Persist or update history entry
       const snapshot: CurlResponseSnapshot = {
@@ -293,25 +297,34 @@ export class CurlToolManager {
 
       this.upsertHistoryEntry(raw, snapshot);
     } catch (err: any) {
+      if (this.activeRequestId !== requestId) return;
       this.hideParsed();
       this.showError(err.message || 'Failed to execute cURL command');
     } finally {
-      this.isExecuting = false;
-      this.activeRequestId = null;
-      this.showLoading(false);
+      if (this.activeRequestId === requestId) {
+        this.isExecuting = false;
+        this.activeRequestId = null;
+        this.showLoading(false);
+      }
     }
   }
 
   private async cancel(): Promise<void> {
-    if (this.activeRequestId) {
-      await window.restbro.curl.cancel(this.activeRequestId);
-      this.activeRequestId = null;
-      this.isExecuting = false;
-      this.showLoading(false);
+    const id = this.activeRequestId;
+    if (!id) return;
+    // Detach synchronously so an old completion cannot reset a newer request.
+    this.activeRequestId = null;
+    this.isExecuting = false;
+    this.showLoading(false);
+    try {
+      await window.restbro.curl.cancel(id);
+    } catch {
+      // The transfer may already have finished; its result remains detached.
     }
   }
 
   private clearInput(): void {
+    void this.cancel();
     const input = this.container.querySelector(
       '#curl-tool-input'
     ) as HTMLTextAreaElement;
@@ -368,7 +381,7 @@ export class CurlToolManager {
           .replace(/^curl\s+/i, '')
           .trim()
           .slice(0, 60);
-    return { method, url };
+    return { method, url: curlDisplayUrl(url) };
   }
 
   private loadExample(): void {}
@@ -380,6 +393,7 @@ export class CurlToolManager {
       this.hideParsed();
       return;
     }
+    parsed = curlDisplayParsed(parsed);
     const section = this.container.querySelector(
       '#curl-parsed-section'
     ) as HTMLElement;
@@ -402,7 +416,7 @@ export class CurlToolManager {
     const headersDiv = this.container.querySelector(
       '#curl-parsed-headers'
     ) as HTMLElement;
-    const headerEntries = Object.entries(parsed.headers || {});
+    const headerEntries = Object.entries(redactHeaders(parsed.headers || {}));
     if (headerEntries.length > 0) {
       headersRow.style.display = '';
       headersDiv.innerHTML = headerEntries
@@ -505,7 +519,7 @@ export class CurlToolManager {
     const headersEl = this.container.querySelector(
       '#curl-response-headers-content'
     ) as HTMLElement;
-    const headerEntries = Object.entries(result.headers || {});
+    const headerEntries = Object.entries(redactHeaders(result.headers || {}));
     if (headerEntries.length > 0) {
       headersEl.innerHTML = `
         <table class="curl-tool__headers-table">
@@ -852,6 +866,7 @@ export class CurlToolManager {
    * and reset the UI for a fresh request.
    */
   private startNewRequest(): void {
+    void this.cancel();
     const input = this.container.querySelector(
       '#curl-tool-input'
     ) as HTMLTextAreaElement;
@@ -910,11 +925,11 @@ export class CurlToolManager {
       .map((entry) => {
         const isDraft = entry.method === 'DRAFT';
         const subtitle = entry.url
-          ? this.truncateUrl(entry.url)
-          : this.truncateCommand(entry.command);
+          ? this.truncateUrl(curlDisplayUrl(entry.url))
+          : 'Saved command';
         const badge = isDraft
           ? `<span class="curl-tool__method-badge curl-tool__method-badge--draft">Draft</span>`
-          : `<span class="curl-tool__method-badge curl-tool__method-badge--${entry.method.toLowerCase()}">${entry.method}</span>`;
+          : `<span class="curl-tool__method-badge curl-tool__method-badge--${this.escapeHtml(entry.method.toLowerCase())}">${this.escapeHtml(entry.method)}</span>`;
         const status = entry.status
           ? `<span class="curl-tool__history-status ${this.getStatusClass(entry.status)}">${entry.status}</span>`
           : '';
@@ -928,7 +943,7 @@ export class CurlToolManager {
           ${status}
           <button class="curl-tool__pin-btn${entry.pinned ? ' pinned' : ''}" data-pin-id="${entry.id}" title="${entry.pinned ? 'Unpin' : 'Pin to top'}">${pinIcon}</button>
         </div>
-        <div class="curl-tool__history-url" title="${this.escapeHtml(entry.url || entry.command)}">${this.escapeHtml(subtitle)}</div>
+        <div class="curl-tool__history-url" title="${this.escapeHtml(curlDisplayUrl(entry.url) || 'Saved command')}">${this.escapeHtml(subtitle)}</div>
         <div class="curl-tool__history-time">${this.formatTime(entry.timestamp)}</div>
       </div>
     `;
@@ -954,6 +969,7 @@ export class CurlToolManager {
         const id = (item as HTMLElement).dataset.historyId;
         const entry = this.history.find((h) => h.id === id);
         if (!entry) return;
+        void this.cancel();
 
         const input = this.container.querySelector(
           '#curl-tool-input'
@@ -965,12 +981,10 @@ export class CurlToolManager {
         this.hideError();
         if (entry.response) {
           this.showParsed(entry.response.parsed);
-          if (entry.response.error) {
-            this.hideResponse();
-            this.showError(entry.response.error);
-          } else {
+          this.hideResponse();
+          if (entry.response.status > 0 || entry.response.body)
             this.showResponse(entry.response);
-          }
+          if (entry.response.error) this.showError(entry.response.error);
         } else {
           this.hideParsed();
           this.hideResponse();

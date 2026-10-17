@@ -507,6 +507,7 @@ export class RequestDataManager {
       sendingRequest.method = 'POST';
     }
     const requestId = sendingRequest.id;
+    if (this.sendingRequestIds.has(requestId)) return;
     const sendingRequestMode = this.requestMode;
 
     this.sendingRequestIds.add(requestId);
@@ -574,49 +575,68 @@ export class RequestDataManager {
     const environmentVersion = getEnvironmentVersion();
     let requestToSend = { ...request };
 
-    // Proactive token management for OAuth2
-    if (
-      this.oauthTokenManager &&
-      this.oauthTokenManager.canManageToken(requestToSend)
-    ) {
+    const assertNotCancelled = (): void => {
+      if (this.cancelledRequestIds.has(request.id))
+        throw new Error('Request cancelled by user');
+      assertEnvironmentUnchanged(environmentVersion);
+    };
+    // A retry already carries the replacement token: acquire exactly once.
+    assertNotCancelled();
+    if (!isRetry && this.oauthTokenManager?.canManageToken(requestToSend)) {
       requestToSend = await this.oauthTokenManager.ensureValidToken(
         requestToSend,
-        isRetry
+        false,
+        assertNotCancelled
       );
     }
-
+    assertNotCancelled();
+    // Keep the send snapshot and its history aligned with the token actually used.
+    request.auth = requestToSend.auth;
+    let response;
     try {
-      assertEnvironmentUnchanged(environmentVersion);
-      const response = await window.restbro.request.send(requestToSend);
-      return response;
+      response = await window.restbro.request.send(requestToSend);
     } catch (error) {
-      assertEnvironmentUnchanged(environmentVersion);
-      const message = (error as Error).message || '';
-
-      // Only retry once for auth errors with OAuth2
+      assertNotCancelled();
       if (
-        !isRetry &&
-        this.oauthTokenManager &&
-        this.oauthTokenManager.isAuthError(message) &&
-        this.oauthTokenManager.canManageToken(requestToSend)
-      ) {
-        console.log(
-          'Auth error detected, attempting token refresh and retry...'
-        );
-
-        // Force token refresh/regeneration
-        const newRequest =
-          await this.oauthTokenManager.forceRefresh(requestToSend);
-
-        if (newRequest) {
-          // Retry the request with the new token
-          return await this.sendRequestWithAuth(newRequest, true);
-        }
-      }
-
-      // Re-throw if not retryable or retry failed
-      throw error;
+        isRetry ||
+        !this.oauthTokenManager?.canManageToken(requestToSend) ||
+        !this.oauthTokenManager.isAuthError((error as Error).message || '')
+      )
+        throw error;
+      return this.retryWithFreshToken(
+        request,
+        requestToSend,
+        assertNotCancelled
+      );
     }
+    if (
+      response.status === 401 &&
+      !isRetry &&
+      this.oauthTokenManager?.canManageToken(requestToSend)
+    ) {
+      assertNotCancelled();
+      return this.retryWithFreshToken(
+        request,
+        requestToSend,
+        assertNotCancelled
+      );
+    }
+    return response;
+  }
+
+  private async retryWithFreshToken(
+    request: ApiRequest,
+    sent: ApiRequest,
+    assertNotCancelled: () => void
+  ): Promise<any> {
+    const fresh = await this.oauthTokenManager!.forceRefresh(
+      sent,
+      assertNotCancelled
+    );
+    assertNotCancelled();
+    if (!fresh) throw new Error('Failed to obtain a replacement OAuth token.');
+    request.auth = fresh.auth;
+    return this.sendRequestWithAuth(fresh, true);
   }
 
   private async cancelRequest(): Promise<void> {
@@ -631,29 +651,15 @@ export class RequestDataManager {
     this.cancelledRequestIds.add(requestId);
     this.toggleRequestButtons(true);
 
-    try {
-      // Cancel any in-flight OAuth token exchange first. If the user clicked
-      // Cancel while the token endpoint was hanging, the actual API request
-      // hasn't been registered in the main-process activeRequests map yet, so
-      // request.cancel() below returns false. Aborting the OAuth fetch here
-      // makes Cancel work during the "generating token" phase too.
-      let oauthCancelled = false;
-      try {
-        const res = await window.restbro.oauth.cancelAll();
-        oauthCancelled = !!res?.cancelled;
-      } catch (err) {
-        console.warn('Failed to cancel OAuth flow:', err);
-      }
-
-      const cancelled = await window.restbro.request.cancel(requestId);
-      if (!cancelled && !oauthCancelled) {
-        this.cancelledRequestIds.delete(requestId);
-        this.toggleRequestButtons(this.sendingRequestIds.has(requestId));
-      }
-    } catch (error) {
-      console.error('Failed to cancel request:', error);
-      this.cancelledRequestIds.delete(requestId);
-      this.toggleRequestButtons(this.sendingRequestIds.has(requestId));
+    // Mark cancellation immediately, including time spent resolving variables.
+    // Only abort token exchanges owned by this request.
+    const results = await Promise.allSettled([
+      window.restbro.oauth.cancelAll(requestId),
+      window.restbro.request.cancel(requestId),
+    ]);
+    for (const result of results) {
+      if (result.status === 'rejected')
+        console.warn('Cancellation failed:', result.reason);
     }
   }
 

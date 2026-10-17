@@ -677,7 +677,7 @@ describe('ipc-manager.ts', () => {
         tokenUrl: 'http://token',
       };
       const result = await handler({}, config);
-      expect(oauthManager.startFlow).toHaveBeenCalledWith(config);
+      expect(oauthManager.startFlow).toHaveBeenCalledWith(config, undefined);
       expect(result).toEqual({ success: true });
     });
 

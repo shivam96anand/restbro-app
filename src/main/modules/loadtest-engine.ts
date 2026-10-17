@@ -10,7 +10,7 @@ import {
 } from '../../shared/types';
 import { requestManager } from './request-manager';
 import { storeManager } from './store-manager';
-import { oauthManager } from './oauth';
+import { ensureRequestOAuth } from './request-oauth';
 import { canReuseOAuthToken } from '../../shared/oauth-token-state';
 import { buildFolderVars, composeFinalRequest } from './variables';
 
@@ -363,61 +363,7 @@ class LoadTestEngine extends EventEmitter {
   }
 
   private async ensureOAuthToken(request: ApiRequest): Promise<ApiRequest> {
-    if (!request.auth || request.auth.type !== 'oauth2') {
-      return request;
-    }
-
-    const config = request.auth.config as any;
-
-    if (canReuseOAuthToken(config)) {
-      return request;
-    }
-
-    if (config.refreshToken) {
-      try {
-        const refreshResult = await oauthManager.refreshToken(config);
-        if (refreshResult.success && refreshResult.data) {
-          return {
-            ...request,
-            auth: {
-              ...request.auth,
-              config: {
-                ...request.auth.config,
-                accessToken: refreshResult.data.accessToken,
-                refreshToken:
-                  refreshResult.data.refreshToken || config.refreshToken,
-                expiresAt: new Date(
-                  Date.now() + refreshResult.data.expiresIn * 1000
-                ).toISOString(),
-              },
-            },
-          };
-        }
-      } catch {
-        // Fall through to a new token request.
-      }
-    }
-
-    const startResult = await oauthManager.startFlow(config);
-    if (!startResult.success || !startResult.data) {
-      throw new Error(startResult.error || 'Failed to obtain OAuth token');
-    }
-
-    return {
-      ...request,
-      auth: {
-        ...request.auth,
-        config: {
-          ...request.auth.config,
-          accessToken: startResult.data.accessToken,
-          refreshToken:
-            startResult.data.refreshToken || request.auth.config.refreshToken,
-          expiresAt: new Date(
-            Date.now() + startResult.data.expiresIn * 1000
-          ).toISOString(),
-        },
-      },
-    };
+    return ensureRequestOAuth(request);
   }
 
   private findRequestInCollections(collections: any[], requestId: string): any {

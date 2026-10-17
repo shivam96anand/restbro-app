@@ -6,7 +6,15 @@ import { VariableResolver } from './VariableResolver';
 import { UIHelpers } from './UIHelpers';
 import { OAuth2UIRenderer } from './OAuth2UIRenderer';
 import { publishAuthUpdate } from './request-auth-update';
+import { applyOAuthToken } from '../../../shared/oauth-token-config';
+import { OAuthConfig, OAuthOperationOptions } from '../../../shared/types';
 import { getOAuthTokenState } from '../../../shared/oauth-token-state';
+
+export interface OAuthTokenContext extends OAuthOperationOptions {
+  forceRefresh?: boolean;
+  requestVars?: Record<string, string>;
+  assertActive?: () => void;
+}
 
 /**
  * OAuth2Manager - Manages OAuth 2.0 authentication flow
@@ -77,20 +85,35 @@ export class OAuth2Manager {
     const inputs = authConfig.querySelectorAll('input, select');
     inputs.forEach((input) => {
       if ((input as HTMLElement).dataset.field) {
-        input.addEventListener('input', () => {
+        const saveField = (): void => {
           if (this.isLoadingConfig) {
             return;
           }
           const domConfig = this.uiRenderer.getConfigFromDOM();
+          if (
+            Object.entries(domConfig).every(
+              ([key, value]) => this.currentConfig[key] === value
+            )
+          )
+            return;
           // Merge with currentConfig to avoid losing tokens on field edits
           const mergedConfig = {
             ...this.currentConfig,
             ...domConfig,
           };
+          if ((input as HTMLElement).dataset.field !== 'headerPrefix') {
+            delete mergedConfig.accessToken;
+            delete mergedConfig.refreshToken;
+            delete mergedConfig.expiresAt;
+            delete mergedConfig.issuedAt;
+            this.uiHelpers.clearTokenInfo();
+          }
           this.contextVersion++;
           this.currentConfig = mergedConfig;
           this.onConfigUpdate(mergedConfig);
-        });
+        };
+        input.addEventListener('input', saveField);
+        input.addEventListener('change', saveField);
       }
     });
   }
@@ -122,26 +145,21 @@ export class OAuth2Manager {
       // Resolve variables in the config
       const resolvedConfig = await this.variableResolver.resolveConfig(
         config,
-        collectionId
+        collectionId,
+        undefined,
+        requestId
       );
 
-      // Call OAuth flow through IPC
-      const result = await (window as any).electronAPI.oauth.startFlow(
-        resolvedConfig
+      assertEnvironmentUnchanged(environmentVersion);
+      if (contextVersion !== this.contextVersion) return;
+      const result = await window.restbro.oauth.startFlow(
+        resolvedConfig as unknown as OAuthConfig,
+        { requestId }
       );
 
       assertEnvironmentUnchanged(environmentVersion);
       if (result.success) {
-        const updatedConfig = {
-          ...config,
-          accessToken: result.data.accessToken,
-          ...(result.data.refreshToken && {
-            refreshToken: result.data.refreshToken,
-          }),
-          expiresAt: new Date(
-            Date.now() + result.data.expiresIn * 1000
-          ).toISOString(),
-        };
+        const updatedConfig = applyOAuthToken(config, result.data!);
 
         publishAuthUpdate(
           { id: requestId, auth: previousAuth },
@@ -170,6 +188,7 @@ export class OAuth2Manager {
       accessToken: '',
       refreshToken: '',
       expiresAt: '',
+      issuedAt: '',
     };
     this.contextVersion++;
     this.currentConfig = clearedConfig;
@@ -191,6 +210,9 @@ export class OAuth2Manager {
   loadConfig(config: Record<string, string>): void {
     this.currentConfig = { ...config };
     this.uiRenderer.loadConfigToDOM(config);
+    this.uiRenderer.toggleGrantTypeFields(
+      config.grantType || 'client_credentials'
+    );
 
     // Clear any existing status message from previous requests before showing new status
     // This prevents error messages from previous failed attempts from persisting
@@ -202,8 +224,8 @@ export class OAuth2Manager {
       // including expiry status (VALID or EXPIRED badge)
       this.uiHelpers.showClearButton(true);
       // Update token info display
-      this.uiHelpers.updateTokenInfo(config);
     }
+    this.uiHelpers.updateTokenInfo(config);
   }
 
   /**
@@ -227,7 +249,8 @@ export class OAuth2Manager {
       type: string;
       config: Record<string, string>;
     },
-    collectionId?: string
+    collectionId?: string,
+    context?: OAuthTokenContext
   ): Promise<{ type: string; config: Record<string, string> } | null> {
     if (auth.type !== 'oauth2') return null;
     const environmentVersion = getEnvironmentVersion();
@@ -236,28 +259,33 @@ export class OAuth2Manager {
     if (!auth.config.refreshToken) return null;
 
     // Only refresh if token is expired or expiring soon
-    if (!this.isTokenExpired(auth)) return null;
+    if (
+      !context?.forceRefresh &&
+      getOAuthTokenState(auth.config) === 'reusable'
+    )
+      return null;
 
     try {
       // Resolve environment variables before refreshing
       const resolvedConfig = await this.variableResolver.resolveConfig(
         auth.config,
-        collectionId
+        collectionId,
+        context?.requestVars
       );
-
-      const result = await (window as any).electronAPI.oauth.refreshToken(
-        resolvedConfig
+      assertEnvironmentUnchanged(environmentVersion);
+      context?.assertActive?.();
+      const result = await window.restbro.oauth.refreshToken(
+        resolvedConfig as unknown as OAuthConfig,
+        { requestId: context?.requestId, timeoutMs: context?.timeoutMs }
       );
 
       assertEnvironmentUnchanged(environmentVersion);
       if (result.success) {
-        const refreshedConfig = {
-          ...auth.config,
-          accessToken: result.data.accessToken,
-          expiresAt: new Date(
-            Date.now() + result.data.expiresIn * 1000
-          ).toISOString(),
-        };
+        const refreshedConfig = applyOAuthToken(
+          auth.config,
+          result.data!,
+          true
+        );
         return {
           type: 'oauth2',
           config: refreshedConfig,
@@ -266,13 +294,13 @@ export class OAuth2Manager {
 
       // Propagate user-triggered cancellation so the caller can distinguish
       // it from a real failure (otherwise the UI shows "Request failed").
-      if (result.error && /cancel/i.test(result.error)) {
+      if (result.error && !/invalid_grant|expired_token/i.test(result.error)) {
         throw new Error(result.error);
       }
     } catch (error) {
       assertEnvironmentUnchanged(environmentVersion);
       if (/cancel/i.test((error as Error)?.message || '')) throw error;
-      console.error('Auto refresh failed:', error);
+      throw error;
     }
 
     return null;
@@ -286,36 +314,32 @@ export class OAuth2Manager {
       type: string;
       config: Record<string, string>;
     },
-    collectionId?: string
+    collectionId?: string,
+    context?: OAuthTokenContext
   ): Promise<{ type: string; config: Record<string, string> } | null> {
     if (auth.type !== 'oauth2') return null;
     const environmentVersion = getEnvironmentVersion();
 
     // Check if we have the required configuration to get a token
-    if (!auth.config.tokenUrl || !auth.config.clientId) return null;
+    if (!auth.config.tokenUrl || !auth.config.clientId)
+      throw new Error('OAuth Token URL and Client ID are required.');
 
     // Resolve environment variables before getting token
     const resolvedConfig = await this.variableResolver.resolveConfig(
       auth.config,
-      collectionId
+      collectionId,
+      context?.requestVars
     );
-
-    const result = await (window as any).electronAPI.oauth.startFlow(
-      resolvedConfig
+    assertEnvironmentUnchanged(environmentVersion);
+    context?.assertActive?.();
+    const result = await window.restbro.oauth.startFlow(
+      resolvedConfig as unknown as OAuthConfig,
+      { requestId: context?.requestId, timeoutMs: context?.timeoutMs }
     );
 
     assertEnvironmentUnchanged(environmentVersion);
     if (result.success) {
-      const updatedConfig = {
-        ...auth.config,
-        accessToken: result.data.accessToken,
-        ...(result.data.refreshToken && {
-          refreshToken: result.data.refreshToken,
-        }),
-        expiresAt: new Date(
-          Date.now() + result.data.expiresIn * 1000
-        ).toISOString(),
-      };
+      const updatedConfig = applyOAuthToken(auth.config, result.data!);
 
       return {
         type: 'oauth2',

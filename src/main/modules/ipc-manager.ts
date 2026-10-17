@@ -27,6 +27,7 @@ import {
   LoadTestConfig,
   LoadTestSummary,
   OAuthConfig,
+  OAuthOperationOptions,
   CollectionsUIState,
   JsonViewerUIState,
   AiContext,
@@ -254,9 +255,9 @@ class IpcManager {
     // OAuth IPC handlers
     ipcMain.handle(
       IPC_CHANNELS.OAUTH_START_FLOW,
-      async (_, config: OAuthConfig) => {
+      async (_, config: OAuthConfig, options?: OAuthOperationOptions) => {
         try {
-          return await oauthManager.startFlow(config);
+          return await oauthManager.startFlow(config, options);
         } catch (error) {
           throw new Error(
             error instanceof Error
@@ -269,9 +270,9 @@ class IpcManager {
 
     ipcMain.handle(
       IPC_CHANNELS.OAUTH_REFRESH_TOKEN,
-      async (_, config: OAuthConfig) => {
+      async (_, config: OAuthConfig, options?: OAuthOperationOptions) => {
         try {
-          return await oauthManager.refreshToken(config);
+          return await oauthManager.refreshToken(config, options);
         } catch (error) {
           throw new Error(
             error instanceof Error
@@ -289,8 +290,8 @@ class IpcManager {
       }
     );
 
-    ipcMain.handle(IPC_CHANNELS.OAUTH_CANCEL_ALL, () => {
-      const result = oauthManager.cancelAll();
+    ipcMain.handle(IPC_CHANNELS.OAUTH_CANCEL_ALL, (_, requestId?: string) => {
+      const result = oauthManager.cancelAll(requestId);
       return { ok: true, cancelled: result.cancelled };
     });
 

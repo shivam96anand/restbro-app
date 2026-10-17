@@ -93,3 +93,60 @@ describe('curl-executor.ts — validateCurlCommand', () => {
     });
   });
 });
+
+describe('native cURL boundary', () => {
+  it.each([
+    '--config /tmp/config',
+    '-K/tmp/config',
+    '--data @/etc/passwd',
+    '--data-binary @-',
+    '--json @/tmp/data',
+    '--header @/tmp/headers',
+    '--data-urlencode name@/tmp/data',
+    '--data-urlencode +name@/tmp/data',
+    '-F file=@/tmp/data',
+    '-F file=</tmp/data',
+    "--form 'field=body;headers=@/tmp/headers'",
+    '--cookie /tmp/cookies',
+    '--netrc',
+    '--cookie-jar /tmp/jar',
+    '--output /tmp/out',
+    '-o/tmp/out',
+    '--trace /tmp/trace',
+    '--write-out %{env:SECRET}',
+    '--next',
+    '--variable %SECRET',
+    '--upload-file /tmp/data',
+    '--location-trusted',
+    '--proto =file',
+    '--url file:///etc/passwd',
+    '--made-up-option',
+  ])('rejects unsupported or file-accessing arguments: %s', (option) => {
+    expect(validateCurlCommand(`curl ${option} https://example.test`).ok).toBe(
+      false
+    );
+  });
+  it.each([
+    "curl --data-raw '@literal' https://example.test",
+    "curl --data-urlencode 'q=user@example.test' https://example.test",
+    "curl --form-string 'field=@literal' https://example.test",
+    'curl -sSL --request=GET --url=https://example.test',
+    'curl.exe --url https://example.test',
+    "curl -g 'https://example.test/?filter[a]=1'",
+    "curl 'http://[::1]:8080/'",
+    '```bash\ncurl https://example.test\n```',
+  ])('accepts inline HTTP requests: %s', (command) => {
+    expect(validateCurlCommand(command)).toEqual({ ok: true });
+  });
+  it.each([
+    "curl 'https://example.test",
+    'curl --header',
+    'curl https://one.test https://two.test',
+    'curl https://example.test/{one,two}',
+    'curl https://example.test & echo done',
+    'curl https://example.test -H "Authorization: Bearer $TOKEN"',
+    'curl https://example.test -d "$(whoami)"',
+  ])('explains malformed or shell-dependent requests: %s', (command) => {
+    expect(validateCurlCommand(command).ok).toBe(false);
+  });
+});

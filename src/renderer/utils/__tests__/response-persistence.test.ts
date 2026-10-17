@@ -4,10 +4,6 @@ import {
   sanitizeTabsForPersistence,
   sanitizeHistoryForPersistence,
 } from '../response-persistence';
-import {
-  HISTORY_ITEM_BODY_LIMIT,
-  HISTORY_TOTAL_BODY_BUDGET,
-} from '../../../shared/history-persistence';
 import { ApiResponse, HistoryItem, RequestTab } from '../../../shared/types';
 
 function makeResponse(bodySize: number): ApiResponse {
@@ -61,10 +57,10 @@ describe('response-persistence.ts', () => {
       expect(result!.truncated).toBeUndefined();
     });
 
-    it('silently strips body exceeding 5MB without setting truncated flag', () => {
+    it('preserves complete bodies exceeding 5 million characters', () => {
       const response = makeResponse(6_000_000);
       const result = sanitizeResponseForPersistence(response);
-      expect(result!.body).toBe('');
+      expect(result!.body).toBe(response.body);
       expect(result!.truncated).toBeUndefined();
       expect(result!.truncatedSize).toBeUndefined();
     });
@@ -86,13 +82,13 @@ describe('response-persistence.ts', () => {
   });
 
   describe('sanitizeTabsForPersistence', () => {
-    it('sanitizes response bodies in tabs', () => {
+    it('preserves large response bodies in tabs', () => {
       const tabs = [
         makeTab({ response: makeResponse(6_000_000) }),
         makeTab({ response: makeResponse(100) }),
       ];
       const result = sanitizeTabsForPersistence(tabs);
-      expect(result[0].response!.body).toBe('');
+      expect(result[0].response!.body).toBe(tabs[0].response!.body);
       expect(result[0].response!.truncated).toBeUndefined();
       expect(result[1].response!.body.length).toBe(100);
     });
@@ -103,16 +99,16 @@ describe('response-persistence.ts', () => {
       expect(result[0].response).toBeUndefined();
     });
 
-    it('sanitizes per-mode stashed REST/SOAP response bodies', () => {
+    it('preserves large per-mode stashed REST/SOAP response bodies', () => {
       const tabs = [
         makeTab({
           restResponse: makeResponse(6_000_000),
-          soapResponse: makeResponse(100),
+          soapResponse: makeResponse(7_000_000),
         }),
       ];
       const result = sanitizeTabsForPersistence(tabs);
-      expect(result[0].restResponse!.body).toBe('');
-      expect(result[0].soapResponse!.body.length).toBe(100);
+      expect(result[0].restResponse!.body).toBe(tabs[0].restResponse!.body);
+      expect(result[0].soapResponse!.body).toBe(tabs[0].soapResponse!.body);
     });
 
     it('returns empty array for empty input', () => {
@@ -127,32 +123,31 @@ describe('response-persistence.ts', () => {
       expect(result[0].response.body.length).toBe(5000);
     });
 
-    it('strips a single response body larger than the per-item cap', () => {
+    it('preserves a response body larger than the former per-item cap', () => {
       const history = [
         makeHistoryItem({
-          response: makeResponse(HISTORY_ITEM_BODY_LIMIT + 1),
+          response: makeResponse(5_000_001),
         }),
       ];
       const result = sanitizeHistoryForPersistence(history);
-      expect(result[0].response.body).toBe('');
+      expect(result[0].response.body).toBe(history[0].response.body);
     });
 
-    it('keeps bodies for recent items within the total budget and strips older ones', () => {
-      // History is newest-first. With each body at the per-item cap, the
-      // cumulative budget is reached after `budget / itemLimit` items; any
-      // older items beyond that lose their bodies (metadata is kept).
-      const perItem = HISTORY_ITEM_BODY_LIMIT;
-      const keepCount = Math.floor(HISTORY_TOTAL_BODY_BUDGET / perItem);
-      const history = Array.from({ length: keepCount + 1 }, (_, i) =>
-        makeHistoryItem({ id: `hist-${i}`, response: makeResponse(perItem) })
+    it('retains the newest 100 complete responses regardless of total size', () => {
+      const history = Array.from({ length: 101 }, (_, i) =>
+        makeHistoryItem({ id: `hist-${i}`, response: makeResponse(300_000) })
       );
 
       const result = sanitizeHistoryForPersistence(history);
 
-      for (let i = 0; i < keepCount; i++) {
-        expect(result[i].response.body.length).toBe(perItem);
-      }
-      expect(result[keepCount].response.body).toBe('');
+      expect(result).toHaveLength(100);
+      expect(result[0].id).toBe('hist-0');
+      expect(result[99].id).toBe('hist-99');
+      result.forEach((item, i) => {
+        expect(item.response.body).toBe(history[i].response.body);
+      });
+      expect(history).toHaveLength(101);
+      expect(history[100].response.body).toHaveLength(300_000);
     });
 
     it('preserves other response fields in history', () => {

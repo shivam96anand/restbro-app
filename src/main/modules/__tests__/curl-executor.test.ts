@@ -73,7 +73,7 @@ describe('curl-executor.ts — parseCurlCommand', () => {
     const result = parseCurlCommand(
       'curl --data-urlencode "name=John Doe" https://api.example.com'
     );
-    expect(result.body).toBe('name=John Doe');
+    expect(result.body).toBe('name=John%20Doe');
     expect(result.headers['Content-Type']).toBe(
       'application/x-www-form-urlencoded'
     );
@@ -133,9 +133,9 @@ describe('curl-executor.ts — parseCurlCommand', () => {
     expect(result.flags).toContain('--max-time 30');
   });
 
-  it('prepends https:// when URL has no protocol', () => {
+  it('uses curl’s HTTP default when URL has no protocol', () => {
     const result = parseCurlCommand('curl api.example.com/users');
-    expect(result.url).toBe('https://api.example.com/users');
+    expect(result.url).toBe('http://api.example.com/users');
   });
 
   it('preserves http:// protocol', () => {
@@ -163,8 +163,7 @@ describe('curl-executor.ts — parseCurlCommand', () => {
     const result = parseCurlCommand(
       "curl -d $'line1\\nline2' https://api.example.com"
     );
-    // The tokenizer treats \n as literal 'n' after backslash escape
-    expect(result.body).toBe('line1nline2');
+    expect(result.body).toBe('line1\nline2');
   });
 
   it('defaults to GET when no method specified and no data', () => {
@@ -231,5 +230,68 @@ describe('curl-executor.ts — parseCurlCommand', () => {
     );
     expect(result.url).toBe('https://api.example.com');
     expect(result.headers['X-Filter']).toBe('a|b');
+  });
+});
+
+describe('terminal argument compatibility', () => {
+  it('supports equals options, attached short values and combined flags', () => {
+    const result = parseCurlCommand(
+      "curl -sSL -XPOST --url='https://example.test' -H'X-Test: yes' -d'payload'"
+    );
+    expect(result).toMatchObject({
+      method: 'POST',
+      url: 'https://example.test',
+      body: 'payload',
+      headers: { 'X-Test': 'yes' },
+    });
+  });
+  it('preserves whitespace and newlines within quoted bodies', () => {
+    expect(
+      parseCurlCommand(
+        'curl https://example.test --data-raw \'{\n  "value": "a  b"\n}\''
+      ).body
+    ).toBe('{\n  "value": "a  b"\n}');
+  });
+  it('round-trips apostrophes from Restbro’s own shell quoting', () => {
+    expect(
+      parseCurlCommand("curl https://example.test -d 'it'\\''s fine'").body
+    ).toBe("it's fine");
+  });
+  it('keeps explicit GET with data regardless of option order', () => {
+    expect(
+      parseCurlCommand('curl -X GET -d payload https://example.test').method
+    ).toBe('GET');
+    expect(
+      parseCurlCommand('curl -d payload -X GET https://example.test').method
+    ).toBe('GET');
+  });
+  it('moves encoded data to the query for -G', () => {
+    expect(
+      parseCurlCommand(
+        "curl -G --data-urlencode 'q=a b&c' 'https://example.test/?limit=1#section'"
+      )
+    ).toMatchObject({
+      method: 'GET',
+      url: 'https://example.test/?limit=1&q=a%20b%26c#section',
+      body: undefined,
+    });
+  });
+  it('supports prompt prefixes, CRLF continuations and JSON defaults', () => {
+    expect(
+      parseCurlCommand('$ curl \\\r\n --json \'{"a":1}\' https://example.test')
+    ).toMatchObject({
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+    });
+  });
+  it('does not overwrite explicit content types with different casing', () => {
+    expect(
+      parseCurlCommand(
+        "curl --json '{}' -H 'content-type: application/problem+json' https://example.test"
+      ).headers
+    ).toMatchObject({ 'content-type': 'application/problem+json' });
   });
 });

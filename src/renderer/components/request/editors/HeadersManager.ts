@@ -9,6 +9,9 @@ export class HeadersManager {
   private activeEnvironment: any;
   private globals: any;
   private folderVars: any;
+  // Only rows created by automatic synchronization may be changed by it.
+  // Loaded rows are explicit; replacing the DOM also drops their ownership.
+  private defaultRows = new WeakSet<Element>();
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -67,17 +70,24 @@ export class HeadersManager {
         }
       });
 
-      headersEditor.addEventListener('input', () => {
+      headersEditor.addEventListener('input', (e) => {
+        this.markExplicitRow(e);
         this.updateHeadersFromDOM();
       });
 
       headersEditor.addEventListener('change', (e) => {
+        this.markExplicitRow(e);
         if ((e.target as HTMLElement).classList.contains('kv-checkbox')) {
           this.updateRowVisualState(e.target as HTMLInputElement);
         }
         this.updateHeadersFromDOM();
       });
     }
+  }
+
+  private markExplicitRow(event: Event): void {
+    const row = (event.target as Element).closest('.kv-row');
+    if (row) this.defaultRows.delete(row);
   }
 
   private addHeaderRow(): void {
@@ -261,7 +271,30 @@ export class HeadersManager {
     this.onUpdateCallback = callback;
   }
 
-  public updateHeader(key: string, value: string): void {
+  /** Fill a missing header, or update/remove a default the user hasn't edited. */
+  public syncDefaultHeader(key: string, value?: string | null): void {
+    const rows = Array.from(
+      this.container.querySelectorAll('#headers-editor .kv-row')
+    ).filter((row) => {
+      const input = row.querySelector<HTMLInputElement>('.key-input');
+      return input?.value.trim().toLowerCase() === key.toLowerCase();
+    });
+    // Duplicate rows and disabled/user-supplied rows belong to the user.
+    if (rows.length > 1 || (rows[0] && !this.defaultRows.has(rows[0]))) return;
+
+    if (!value) {
+      if (rows[0]) this.removeHeader(key);
+      return;
+    }
+    if (
+      rows[0]?.querySelector<HTMLInputElement>('.value-input')?.value === value
+    )
+      return;
+    const row = this.updateHeader(key, value);
+    if (row) this.defaultRows.add(row);
+  }
+
+  public updateHeader(key: string, value: string): Element | undefined {
     const headersEditor = this.container.querySelector('#headers-editor');
     if (!headersEditor) return;
 
@@ -271,7 +304,10 @@ export class HeadersManager {
 
     rows.forEach((row) => {
       const keyInput = row.querySelector('.key-input') as HTMLInputElement;
-      if (keyInput && keyInput.value.toLowerCase() === key.toLowerCase()) {
+      if (
+        keyInput &&
+        keyInput.value.trim().toLowerCase() === key.toLowerCase()
+      ) {
         targetRow = row;
       }
     });
@@ -304,6 +340,7 @@ export class HeadersManager {
       headersEditor.appendChild(row);
 
       // Add variable support to new inputs
+      targetRow = row;
       const keyInput = row.querySelector('.key-input') as HTMLInputElement;
       const valueInput = row.querySelector('.value-input') as HTMLInputElement;
 
@@ -315,7 +352,9 @@ export class HeadersManager {
       }
     }
 
+    if (targetRow) this.defaultRows.delete(targetRow);
     this.updateHeadersFromDOM();
+    return targetRow || undefined;
   }
 
   public removeHeader(key: string): void {
@@ -326,7 +365,7 @@ export class HeadersManager {
     const targetKey = key.toLowerCase();
     rows.forEach((row) => {
       const keyInput = row.querySelector('.key-input') as HTMLInputElement;
-      if (keyInput && keyInput.value.toLowerCase() === targetKey) {
+      if (keyInput && keyInput.value.trim().toLowerCase() === targetKey) {
         row.remove();
       }
     });

@@ -1,3 +1,4 @@
+import { OAuthTokenContext } from './OAuth2Manager';
 import { OAuth2Manager } from './OAuth2Manager';
 import { UIHelpers } from './UIHelpers';
 
@@ -228,9 +229,10 @@ export class AuthConfigManager {
       type: string;
       config: Record<string, string>;
     },
-    collectionId?: string
+    collectionId?: string,
+    context?: OAuthTokenContext
   ): Promise<{ type: string; config: Record<string, string> } | null> {
-    return this.oauth2Manager.autoRefreshToken(auth, collectionId);
+    return this.oauth2Manager.autoRefreshToken(auth, collectionId, context);
   }
 
   /**
@@ -241,8 +243,9 @@ export class AuthConfigManager {
       type: string;
       config: Record<string, string>;
     },
-    collectionId?: string
+    collectionId?: string,
+    context?: OAuthTokenContext
   ): Promise<{ type: string; config: Record<string, string> } | null> {
-    return this.oauth2Manager.autoGetToken(auth, collectionId);
+    return this.oauth2Manager.autoGetToken(auth, collectionId, context);
   }
 }

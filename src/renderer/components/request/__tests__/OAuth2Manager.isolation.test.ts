@@ -33,7 +33,7 @@ describe('OAuth editor isolation', () => {
       finish = resolve;
     });
     Object.assign(window, {
-      electronAPI: {
+      restbro: {
         oauth: {
           startFlow: vi.fn(() => pending),
           refreshToken: vi.fn(() => pending),
@@ -43,6 +43,7 @@ describe('OAuth editor isolation', () => {
     helpers = {
       updateOAuthStatus: vi.fn(),
       showClearButton: vi.fn(),
+      clearTokenInfo: vi.fn(),
       updateTokenInfo: vi.fn(),
       toggleOAuthStatus: vi.fn(),
     } as unknown as UIHelpers;
@@ -113,7 +114,9 @@ describe('OAuth editor isolation', () => {
   it('routes manual Get Token to A after switching the editor to B', async () => {
     const dispatch = vi.spyOn(document, 'dispatchEvent');
     const operation = manager['handleGetToken']();
-    await Promise.resolve();
+    await vi.waitFor(() =>
+      expect(window.restbro.oauth.startFlow).toHaveBeenCalled()
+    );
     auth.load({ type: 'oauth2', config: configB }, 'folder-B', 'B');
     vi.mocked(helpers.updateTokenInfo).mockClear();
     finish({
@@ -175,7 +178,8 @@ describe('OAuth editor isolation', () => {
       input.dispatchEvent(new Event('input', { bubbles: true }));
       expect(resolver.resolveConfig).toHaveBeenCalledWith(
         original.config,
-        'folder-A'
+        'folder-A',
+        undefined
       );
       expect(updates).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -190,7 +194,9 @@ describe('OAuth editor isolation', () => {
 
   it('does not show a late manual token failure on B', async () => {
     const operation = manager['handleGetToken']();
-    await Promise.resolve();
+    await vi.waitFor(() =>
+      expect(window.restbro.oauth.startFlow).toHaveBeenCalled()
+    );
     auth.load({ type: 'oauth2', config: configB }, 'folder-B', 'B');
     vi.mocked(helpers.updateOAuthStatus).mockClear();
     finish({ success: false, error: 'Token request failed' });

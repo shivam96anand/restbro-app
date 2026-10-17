@@ -1,5 +1,5 @@
 import { HistoryItem, ApiRequest, ApiResponse } from '../../shared/types';
-import { capHistoryBodies } from '../../shared/history-persistence';
+import { sanitizeHistoryForPersistence } from '../../shared/history-persistence';
 
 export class HistoryManager {
   private history: HistoryItem[] = [];
@@ -86,16 +86,8 @@ export class HistoryManager {
     // A fresh response supersedes any earlier "Clear" for this request.
     delete this.clearedResponses[request.id];
 
-    // Limit history to 100 items to prevent excessive memory usage
-    if (this.history.length > 100) {
-      this.history = this.history.slice(0, 100);
-    }
-
-    // Bound how much response body the history holds in memory. Only the
-    // cumulative budget applies here — no per-item cap — so the response that
-    // just arrived can always be reopened from the previous-responses dropdown,
-    // however big it is.
-    this.history = capHistoryBodies(this.history, Infinity);
+    // Retain complete responses for the latest 100 history entries.
+    this.history = sanitizeHistoryForPersistence(this.history);
 
     // Trigger state save
     this.saveHistory();
@@ -133,7 +125,7 @@ export class HistoryManager {
   }
 
   setHistory(history: HistoryItem[]): void {
-    this.history = history;
+    this.history = sanitizeHistoryForPersistence(history);
   }
 
   clearHistory(): void {

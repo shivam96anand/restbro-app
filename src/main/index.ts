@@ -2,6 +2,7 @@ import { app, BrowserWindow } from 'electron';
 import { windowManager } from './modules/window-manager';
 import { storeManager } from './modules/store-manager';
 import { ipcManager } from './modules/ipc-manager';
+import { cancelAllCurl } from './modules/curl-executor';
 import { aiEngine } from './modules/ai-engine';
 import { mockServerManager } from './modules/mock-server-manager';
 import { disposeSwaggerPreviewServer } from './modules/notepad-swagger-preview';
@@ -87,6 +88,7 @@ class RestbroApp {
 
   private setupEventHandlers(): void {
     app.on('window-all-closed', async () => {
+      await cancelAllCurl();
       if (process.platform !== 'darwin') {
         await this.quit();
       } else {
@@ -136,6 +138,7 @@ class RestbroApp {
 
   private async gracefulShutdown(): Promise<void> {
     console.log('Graceful shutdown: flushing database...');
+    await cancelAllCurl();
     await mockServerManager.stopAllServers();
     await disposeSwaggerPreviewServer();
     await storeManager.flush();

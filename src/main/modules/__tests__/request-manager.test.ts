@@ -20,6 +20,8 @@ vi.mock('../oauth', () => ({
   oauthManager: {
     getTokenInfo: vi.fn(),
     refreshToken: vi.fn(),
+    startFlow: vi.fn(),
+    cancelAll: vi.fn(),
   },
 }));
 
@@ -313,6 +315,82 @@ describe('request-manager.ts', () => {
       await requestManager.sendRequest(request);
 
       expect(oauthManager.refreshToken).toHaveBeenCalled();
+    });
+
+    it('fetches a fresh token for client credentials with no refresh token', async () => {
+      vi.mocked(oauthManager.startFlow).mockResolvedValue({
+        success: true,
+        data: { accessToken: 'fresh', expiresIn: 3600, tokenType: 'Bearer' },
+      });
+      const res = mockHttpResponse(200, '{}');
+      vi.mocked(https.request).mockImplementation((_opts: any, cb: any) => {
+        cb(res);
+        return mockReq as any;
+      });
+      vi.mocked(RequestBuilder.buildUrlWithParams).mockReturnValue(
+        'https://api.example.com/users'
+      );
+      const request = createRequest({
+        auth: {
+          type: 'oauth2',
+          config: {
+            grantType: 'client_credentials',
+            accessToken: 'old',
+            expiresAt: '2000-01-01',
+            clientId: 'client',
+            tokenUrl: 'https://auth.example.com/token',
+          },
+        },
+      });
+      await requestManager.sendRequest(request);
+      expect(oauthManager.startFlow).toHaveBeenCalledOnce();
+      expect(RequestBuilder.buildHeaders).toHaveBeenCalledWith(
+        expect.objectContaining({
+          auth: expect.objectContaining({
+            config: expect.objectContaining({ accessToken: 'fresh' }),
+          }),
+        })
+      );
+      expect(request.auth?.config.accessToken).toBe('old');
+    });
+
+    it('does not send an expired token after token acquisition fails', async () => {
+      vi.mocked(oauthManager.startFlow).mockResolvedValue({
+        success: false,
+        error: 'invalid_client',
+      });
+      const request = createRequest({
+        auth: {
+          type: 'oauth2',
+          config: { accessToken: 'old', expiresAt: '2000-01-01' },
+        },
+      });
+      await expect(requestManager.sendRequest(request)).rejects.toThrow(
+        'invalid_client'
+      );
+      expect(https.request).not.toHaveBeenCalled();
+    });
+
+    it('cancels while OAuth is being prepared before any API request starts', async () => {
+      let finish!: (value: { success: false; error: string }) => void;
+      vi.mocked(oauthManager.startFlow).mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          })
+      );
+      const request = createRequest({
+        auth: {
+          type: 'oauth2',
+          config: { accessToken: 'old', expiresAt: '2000-01-01' },
+        },
+      });
+      const work = requestManager.sendRequest(request);
+      expect(requestManager.cancelRequest(request.id)).toBe(true);
+      expect(oauthManager.cancelAll).toHaveBeenCalledWith(request.id);
+      finish({ success: false, error: 'OAuth flow cancelled by user' });
+      await expect(work).rejects.toThrow(/cancelled/);
+      expect(https.request).not.toHaveBeenCalled();
     });
 
     it('reuses an unexpired token instead of refreshing', async () => {

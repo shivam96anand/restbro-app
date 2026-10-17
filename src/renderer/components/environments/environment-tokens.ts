@@ -22,7 +22,7 @@ export function clearGeneratedToken(
 ): ApiRequest | undefined {
   if (request?.auth?.type !== 'oauth2') return request;
   if (
-    !['accessToken', 'refreshToken', 'expiresAt'].some(
+    !['accessToken', 'refreshToken', 'expiresAt', 'issuedAt'].some(
       (key) => key in request.auth!.config
     )
   )
@@ -31,6 +31,7 @@ export function clearGeneratedToken(
   delete config.accessToken;
   delete config.refreshToken;
   delete config.expiresAt;
+  delete config.issuedAt;
   return { ...request, auth: { ...request.auth, config } };
 }
 

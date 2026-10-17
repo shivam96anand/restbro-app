@@ -122,7 +122,7 @@ export class UIHelpers {
       tokenDisplay.setAttribute('data-full-token', token);
 
       // Display expiration
-      if (config.expiresAt) {
+      if (config.expiresAt && Number.isFinite(Date.parse(config.expiresAt))) {
         const expiresAt = new Date(config.expiresAt);
         const now = new Date();
         const timeUntilExpiry = expiresAt.getTime() - now.getTime();
@@ -137,14 +137,21 @@ export class UIHelpers {
           tokenInfo.style.backgroundColor = '';
 
           // Schedule automatic transition to "Expired" when the token expires
-          this.tokenExpiryTimer = setTimeout(() => {
-            this.markTokenExpired(
-              tokenExpiry,
-              tokenStatus,
-              tokenInfo,
-              expiresAt
-            );
-          }, timeUntilExpiry);
+          this.tokenExpiryTimer = setTimeout(
+            () => {
+              if (Date.now() < expiresAt.getTime()) {
+                this.updateTokenInfo(config);
+              } else {
+                this.markTokenExpired(
+                  tokenExpiry,
+                  tokenStatus,
+                  tokenInfo,
+                  expiresAt
+                );
+              }
+            },
+            Math.min(timeUntilExpiry, 2_147_483_647)
+          );
         } else {
           this.markTokenExpired(tokenExpiry, tokenStatus, tokenInfo, expiresAt);
         }
@@ -268,6 +275,8 @@ export class UIHelpers {
    * Clears and hides the OAuth token info panel
    */
   clearTokenInfo(): void {
+    if (this.tokenExpiryTimer) clearTimeout(this.tokenExpiryTimer);
+    this.tokenExpiryTimer = null;
     const tokenInfo = document.getElementById('oauth-token-info');
     if (tokenInfo) {
       tokenInfo.style.display = 'none';

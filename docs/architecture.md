@@ -86,9 +86,13 @@ src/
 │       ├── request-engine.ts    # HTTP execution via Node http/https
 │       ├── request-manager.ts   # Request lifecycle orchestration
 │       ├── variables.ts         # Variable resolution (req > env > folder > global)
-│       ├── oauth.ts             # OAuth 2.0 flows
+│       ├── oauth.ts             # Shared OAuth exchanges and scoped cancellation
+│       ├── oauth-http.ts        # OAuth transport, deadlines, response validation
+│       ├── oauth-flows.ts       # PKCE/browser and device authorization
+│       ├── request-oauth.ts     # Token preparation for requests and load tests
 │       ├── ai-engine.ts         # LLM integration
-│       ├── curl-executor.ts     # cURL import/execution
+│       ├── curl-executor.ts     # Native cURL process lifecycle and cancellation
+│       ├── curl/                # Argument parsing, allowed options and response metadata
 │       ├── loadtest-engine.ts   # Performance testing
 │       ├── loadtest-export.ts   # CSV/PDF export
 │       ├── jks-parser.ts        # SSL/TLS certificate parsing
@@ -148,6 +152,7 @@ Restbro uses an IPC-based state model — no Redux, Zustand, or other state libr
 ```
 
 - **Persistent state** (collections, requests, environments, settings) → `StoreManager` in main process → `database.json`
+- **Response retention** → history keeps the latest 100 entries across all requests with complete captured response bodies, regardless of body size. Open tabs also retain complete responses and REST/SOAP response stashes across restarts. The history count limit applies in memory, on save, and on load; no response-body size budget is applied during persistence.
 - **Transient UI state** (open panels, scroll positions) → vanilla TS manager classes in renderer
 - **No localStorage** for persistence — all goes through IPC to main
 
@@ -158,3 +163,33 @@ Restbro uses an IPC-based state model — no Redux, Zustand, or other state libr
 3. Implement the handler in `src/main/modules/ipc-manager.ts`
 4. Expose the typed API in `src/preload/index.ts` under `window.restbro.*`
 5. Build the renderer UI in `src/renderer/components/<feature>/`
+
+
+### cURL tab execution
+
+The cURL tab uses the system cURL executable (`/usr/bin/curl` on macOS/Linux,
+`%SystemRoot%\System32\curl.exe` on Windows). Ordinary API requests still use
+Node HTTP/HTTPS. The cURL IPC launches a fixed executable with an argument array
+and `shell: false`; it never runs a shell command. An allowlist accepts a single
+HTTP(S) transfer and inline request data. `curl/options.ts` rejects file reads,
+file output, config/netrc loading, shell expansion and multiple transfers rather
+than ignoring them. Shell-style quoting, combined flags, `--name=value` and
+copied prompt prefixes are handled by `curl/tokenize.ts`.
+
+Native cURL owns redirects, credential forwarding rules, compression, proxying,
+HTTP versions, retries and timeouts. Availability of newer flags depends on the
+installed cURL version. User curlrc files are disabled; inherited proxy and trust
+environment settings remain effective. No shell variables are expanded.
+
+Response bodies are streamed into memory (50 MB display limit); response headers
+use a private temporary directory (1 MB display limit checked before reading).
+The directory is removed after completion or cancellation. The app cancels and
+awaits active cURL processes on shutdown. Headers and verbose output are presented
+through the response panels rather than mixed into response bodies. Raw native
+stderr is never returned because it can echo credentials. HTTP status and cURL
+exit status are separate, including for `--fail-with-body`.
+
+Tests in `curl-native-integration.test.ts` compare local captured requests with
+the system cURL executable, and require permission to bind loopback ports. They
+never call external services. File uploads/downloads and shell pipelines remain
+terminal operations; inline forms are supported in this tab.
