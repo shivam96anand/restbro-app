@@ -26,6 +26,13 @@
     /* Swagger UI leaves example selector labels in its light palette. */
     .swagger-ui .examples-select__section-label { color: #e4e6e6; }
 
+    /* Inline padding paints outside the line box. Reserve space with line-height. */
+    .swagger-ui :is(.markdown, .renderedMarkdown) :not(pre) > code {
+      padding: 0 0.25em;
+      line-height: 1.6;
+      overflow-wrap: anywhere;
+    }
+
     #loading {
       display: flex;
       align-items: center;
