@@ -176,6 +176,13 @@ function mapOAuth2Config(
     }
   });
 
+  if (Array.isArray(authConfig.oauth2)) {
+    // Postman's default is a Basic header with literal credentials. addTokenTo
+    // controls the subsequent API request and is independent of this setting.
+    config.credentials =
+      raw.client_authentication === 'body' ? 'body' : 'basic';
+  }
+
   for (const [field, aliases] of Object.entries(OAUTH2_FIELD_ALIASES)) {
     let picked: string | undefined;
     for (const alias of aliases) {

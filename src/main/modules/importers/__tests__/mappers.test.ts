@@ -93,6 +93,7 @@ describe('importers/mappers.ts', () => {
         type: 'oauth2',
         config: {
           grantType: 'authorization_code',
+          credentials: 'basic',
           clientId: 'client-id',
           clientSecret: 'client-secret',
           scope: 'read write',
@@ -123,6 +124,7 @@ describe('importers/mappers.ts', () => {
         type: 'oauth2',
         config: {
           grantType: 'client_credentials',
+          credentials: 'basic',
           clientId: '{{poq_clientid_v5}}',
           clientSecret: '{{poq_clientsecret_v5}}',
           tokenUrl: '{{poq_tokenurl}}',

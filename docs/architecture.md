@@ -152,6 +152,7 @@ Restbro uses an IPC-based state model — no Redux, Zustand, or other state libr
 ```
 
 - **Persistent state** (collections, requests, environments, settings) → `StoreManager` in main process → `database.json`
+- The request editor and code previews call `store:get-variable-context` for the active environment, globals, and merged folder variables. Main resolves folder ancestry before returning these fields across IPC.
 - **Response retention** → history keeps the latest 100 entries across all requests with complete captured response bodies, regardless of body size. Open tabs also retain complete responses and REST/SOAP response stashes across restarts. The history count limit applies in memory, on save, and on load; no response-body size budget is applied during persistence.
 - **Transient UI state** (open panels, scroll positions) → vanilla TS manager classes in renderer
 - **No localStorage** for persistence — all goes through IPC to main

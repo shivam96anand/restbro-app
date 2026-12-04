@@ -3,6 +3,7 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { TabsRenderer } from '../tabs-renderer';
+import { TabsManager } from '../../tabs-manager';
 import { RequestTab, ApiRequest } from '../../../../shared/types';
 
 function makeTab(id: string, name: string, active = false): RequestTab {
@@ -148,5 +149,33 @@ describe('TabsRenderer', () => {
 
     const nameSpan = document.querySelector('.tab-name') as HTMLElement;
     expect(nameSpan.textContent).toContain('•');
+  });
+
+  it('keeps tab buttons in place while typing and clears the modified marker on save', () => {
+    const manager = new TabsManager();
+    manager.initialize();
+    const tab = makeTab('1', 'Body');
+    manager.setTabs([tab], tab.id);
+    const edit = (content: string) =>
+      document.dispatchEvent(
+        new CustomEvent('request-updated', {
+          detail: {
+            request: { ...tab.request, body: { type: 'raw', content } },
+            requestMode: 'rest',
+          },
+        })
+      );
+    edit('a');
+    const label = document.querySelector('.tab-name')!;
+    expect(label.textContent).toContain('•');
+    edit('ab');
+    expect(document.querySelector('.tab-name')).toBe(label);
+    expect(manager.getActiveTab()?.request.body?.content).toBe('ab');
+    document.dispatchEvent(
+      new CustomEvent('request-saved', {
+        detail: { requestId: tab.request.id },
+      })
+    );
+    expect(document.querySelector('.tab-name')?.textContent).toBe('Body');
   });
 });

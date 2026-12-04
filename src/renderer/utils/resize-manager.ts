@@ -1,180 +1,149 @@
 export class ResizeManager {
-  private isResizing = false;
-  private currentHandle: HTMLElement | null = null;
-  private startX = 0;
-  private startY = 0;
-  private startWidth = 0;
-  private startHeight = 0;
-  private isVerticalResize = false;
+  private drag?: {
+    handle: HTMLElement;
+    panel: HTMLElement;
+    otherPanel?: HTMLElement | null;
+    axis: 'width' | 'height';
+    startPointer: number;
+    startSize: number;
+    min: number;
+    max: number;
+    next: number;
+  };
+  private frame?: number;
 
   initialize(): void {
-    this.setupResizeHandles();
+    document
+      .querySelectorAll<HTMLElement>('.resize-handle')
+      .forEach((handle) => {
+        handle.addEventListener('mousedown', (event) =>
+          this.startResize(event, handle)
+        );
+      });
+    document.addEventListener('mousemove', (event) =>
+      this.scheduleResize(event)
+    );
+    document.addEventListener('mouseup', (event) => {
+      if (this.drag) {
+        this.scheduleResize(event);
+        this.stopResize();
+      }
+    });
+    window.addEventListener('blur', () => this.stopResize());
     window.addEventListener('resize', () => this.rebalanceLayoutWidths());
   }
 
-  private setupResizeHandles(): void {
-    const handles = document.querySelectorAll('.resize-handle');
-
-    handles.forEach((handle) => {
-      handle.addEventListener('mousedown', (e) => {
-        this.startResize(e as MouseEvent, handle as HTMLElement);
-      });
-    });
-
-    document.addEventListener('mousemove', (e) => {
-      this.doResize(e);
-    });
-
-    document.addEventListener('mouseup', () => {
-      this.stopResize();
-    });
-  }
-
-  private startResize(e: MouseEvent, handle: HTMLElement): void {
-    e.preventDefault();
-    this.isResizing = true;
-    this.currentHandle = handle;
-    this.startX = e.clientX;
-    this.startY = e.clientY;
-
-    const panel = handle.closest(
+  private startResize(event: MouseEvent, handle: HTMLElement): void {
+    if (event.button !== 0) return;
+    const panel = handle.closest<HTMLElement>(
       '.collections-panel, .request-panel, .json-input-panel'
-    ) as HTMLElement;
+    );
+    if (!panel) return;
+    event.preventDefault();
+    const type = handle.dataset.panel;
+    const layout = panel.closest<HTMLElement>('.api-layout');
+    const workspace = panel.closest<HTMLElement>('.workspace-area');
+    const vertical =
+      type === 'request' && workspace?.classList.contains('layout-vertical');
+    const axis = vertical ? 'height' : 'width';
+    const startSize = vertical ? panel.offsetHeight : panel.offsetWidth;
+    let min: number, max: number;
+    let otherPanel: HTMLElement | null = null;
 
-    // Detect vertical layout mode for request panel
-    const workspaceArea = panel?.closest('.workspace-area');
-    this.isVerticalResize =
-      handle.dataset.panel === 'request' &&
-      !!workspaceArea?.classList.contains('layout-vertical');
-
-    if (panel) {
-      this.startWidth = panel.offsetWidth;
-      this.startHeight = panel.offsetHeight;
+    // Measure bounds once per drag. Pointer moves only write the latest size on a frame.
+    if (vertical) {
+      min = 150;
+      max = workspace!.clientHeight - 150;
+    } else if (type === 'request') {
+      min = this.getMinWidth(panel, 300);
+      const available = workspace?.clientWidth ?? window.innerWidth - 200;
+      max =
+        available -
+        this.getMinWidth(layout?.querySelector('.response-panel') ?? null, 300);
+    } else if (type === 'collections') {
+      min = this.getMinWidth(panel, 200);
+      max = this.getMaxWidth(panel, 400);
+      if (layout) {
+        const requestMin = this.getMinWidth(
+          layout.querySelector('.request-panel'),
+          300
+        );
+        const responseMin = this.getMinWidth(
+          layout.querySelector('.response-panel'),
+          300
+        );
+        const verticalLayout = layout.querySelector(
+          '.workspace-area.layout-vertical'
+        );
+        const spaceForEditors = verticalLayout
+          ? Math.max(300, requestMin, responseMin)
+          : requestMin + responseMin;
+        max = Math.min(max, layout.clientWidth - spaceForEditors);
+      }
+    } else if (type === 'json-input') {
+      min = this.getMinWidth(panel, 250);
+      otherPanel =
+        panel.parentElement?.querySelector('.json-viewer-panel') ?? null;
+      max =
+        (panel.parentElement?.clientWidth ?? window.innerWidth) -
+        this.getMinWidth(otherPanel, 300);
+    } else {
+      return;
     }
 
+    this.drag = {
+      handle,
+      panel,
+      otherPanel,
+      axis,
+      min,
+      max: Math.max(min, max),
+      startPointer: vertical ? event.clientY : event.clientX,
+      startSize,
+      next: startSize,
+    };
     handle.classList.add('resizing');
-    document.body.style.cursor = this.isVerticalResize
-      ? 'row-resize'
-      : 'col-resize';
+    document.body.style.cursor = vertical ? 'row-resize' : 'col-resize';
     document.body.style.userSelect = 'none';
   }
 
-  private doResize(e: MouseEvent): void {
-    if (!this.isResizing || !this.currentHandle) return;
+  private scheduleResize(event: MouseEvent): void {
+    const drag = this.drag;
+    if (!drag) return;
+    const pointer = drag.axis === 'height' ? event.clientY : event.clientX;
+    drag.next = this.clamp(
+      drag.startSize + pointer - drag.startPointer,
+      drag.min,
+      drag.max
+    );
+    this.frame ??= requestAnimationFrame(() => {
+      this.frame = undefined;
+      this.applyResize();
+    });
+  }
 
-    const deltaX = e.clientX - this.startX;
-    const newWidth = this.startWidth + deltaX;
-
-    const panel = this.currentHandle.closest(
-      '.collections-panel, .request-panel, .json-input-panel'
-    ) as HTMLElement;
-    if (!panel) return;
-
-    const panelType = this.currentHandle.dataset.panel;
-
-    if (panelType === 'collections') {
-      const minWidth = this.getMinWidth(panel, 200);
-      const cssMaxWidth = this.getMaxWidth(panel, 400);
-      const layout = panel.closest('.api-layout') as HTMLElement | null;
-      const requestPanel = layout?.querySelector(
-        '.request-panel'
-      ) as HTMLElement | null;
-      const responsePanel = layout?.querySelector(
-        '.response-panel'
-      ) as HTMLElement | null;
-      const requestMinWidth = this.getMinWidth(requestPanel, 300);
-      const responseMinWidth = this.getMinWidth(responsePanel, 300);
-      const dynamicMaxWidth = layout
-        ? layout.clientWidth - requestMinWidth - responseMinWidth
-        : cssMaxWidth;
-      const maxWidth = Math.min(cssMaxWidth, dynamicMaxWidth);
-      const clampedWidth = this.clamp(
-        newWidth,
-        minWidth,
-        Math.max(minWidth, maxWidth)
-      );
-      panel.style.width = clampedWidth + 'px';
-      panel.style.flex = 'none';
-    } else if (panelType === 'request') {
-      if (this.isVerticalResize) {
-        const deltaY = e.clientY - this.startY;
-        const newHeight = this.startHeight + deltaY;
-        const workspaceArea = panel.closest(
-          '.workspace-area'
-        ) as HTMLElement | null;
-        const minHeight = 150;
-        const maxHeight = workspaceArea
-          ? workspaceArea.clientHeight - 150
-          : window.innerHeight - 300;
-        const clampedHeight = this.clamp(
-          newHeight,
-          minHeight,
-          Math.max(minHeight, maxHeight)
-        );
-        panel.style.height = clampedHeight + 'px';
-        panel.style.flex = 'none';
-      } else {
-        const minWidth = this.getMinWidth(panel, 300);
-        const layout = panel.closest('.api-layout') as HTMLElement | null;
-        const collectionsPanel = layout?.querySelector(
-          '.collections-panel'
-        ) as HTMLElement | null;
-        const responsePanel = layout?.querySelector(
-          '.response-panel'
-        ) as HTMLElement | null;
-        const collectionsWidth = collectionsPanel?.offsetWidth ?? 200;
-        const responseMinWidth = this.getMinWidth(responsePanel, 300);
-        const maxWidth = layout
-          ? layout.clientWidth - collectionsWidth - responseMinWidth
-          : window.innerWidth - 200 - 300;
-        const clampedWidth = this.clamp(
-          newWidth,
-          minWidth,
-          Math.max(minWidth, maxWidth)
-        );
-        panel.style.width = clampedWidth + 'px';
-        panel.style.flex = 'none';
-      }
-    } else if (panelType === 'json-input') {
-      const minWidth = this.getMinWidth(panel, 250);
-      const layout = panel.parentElement as HTMLElement | null;
-      const viewerPanel = panel.parentElement?.querySelector(
-        '.json-viewer-panel'
-      ) as HTMLElement | null;
-      const viewerMinWidth = this.getMinWidth(viewerPanel, 300);
-      const maxWidth = layout
-        ? layout.clientWidth - viewerMinWidth
-        : window.innerWidth - 300;
-      const clampedWidth = this.clamp(
-        newWidth,
-        minWidth,
-        Math.max(minWidth, maxWidth)
-      );
-      panel.style.width = clampedWidth + 'px';
-      panel.style.flex = 'none'; // Override flex when manually resized
-
-      // Update the viewer panel to take remaining space
-      if (viewerPanel) {
-        viewerPanel.style.width = `calc(100% - ${clampedWidth}px)`;
-        viewerPanel.style.flex = 'none';
-      }
+  private applyResize(): void {
+    const drag = this.drag;
+    if (!drag) return;
+    drag.panel.style[drag.axis] = drag.next + 'px';
+    drag.panel.style.flex = 'none';
+    if (drag.otherPanel) {
+      drag.otherPanel.style.width = `calc(100% - ${drag.next}px)`;
+      drag.otherPanel.style.flex = 'none';
     }
   }
 
   private stopResize(): void {
-    if (!this.isResizing) return;
-
-    this.isResizing = false;
-
-    if (this.currentHandle) {
-      this.currentHandle.classList.remove('resizing');
-      this.currentHandle = null;
+    if (!this.drag) return;
+    if (this.frame !== undefined) {
+      cancelAnimationFrame(this.frame);
+      this.frame = undefined;
+      this.applyResize();
     }
-
+    this.drag.handle.classList.remove('resizing');
+    this.drag = undefined;
     document.body.style.cursor = '';
     document.body.style.userSelect = '';
-
-    // Trigger a final relayout for editors/viewers after drag ends.
     window.dispatchEvent(new Event('resize'));
   }
 
@@ -199,8 +168,13 @@ export class ResizeManager {
     const requestMinWidth = this.getMinWidth(requestPanel, 300);
     const responseMinWidth = this.getMinWidth(responsePanel, 300);
 
-    const maxCollectionsByLayout =
-      layoutWidth - requestMinWidth - responseMinWidth;
+    const stacked = requestPanel.closest<HTMLElement>(
+      '.workspace-area.layout-vertical'
+    );
+    const editorMinWidth = stacked
+      ? Math.max(300, requestMinWidth, responseMinWidth)
+      : requestMinWidth + responseMinWidth;
+    const maxCollectionsByLayout = layoutWidth - editorMinWidth;
     const collectionsMax = Math.max(
       collectionsMinWidth,
       Math.min(collectionsMaxWidth, maxCollectionsByLayout)
@@ -210,6 +184,14 @@ export class ResizeManager {
       collectionsPanel.style.flex = 'none';
     }
 
+    // Stacked panels take the full width. Their splitter owns height only.
+    if (stacked) {
+      const maxHeight = Math.max(150, stacked.clientHeight - 150);
+      if (requestPanel.style.height && requestPanel.offsetHeight > maxHeight) {
+        requestPanel.style.height = `${maxHeight}px`;
+      }
+      return;
+    }
     const requestMax = Math.max(
       requestMinWidth,
       layoutWidth - collectionsPanel.offsetWidth - responseMinWidth

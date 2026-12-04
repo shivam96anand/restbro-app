@@ -137,14 +137,11 @@ export class EnvironmentDialogUI {
     selectedEnv: Environment,
     isActive: boolean,
     onNameChange: (newName: string) => void,
-    onSetActive: () => void,
-    onDuplicate?: () => void,
     onChange?: () => void
   ): HTMLDivElement {
     const envDetails = document.createElement('div');
     envDetails.style.cssText = EnvironmentDialogStyles.envDetails;
 
-    // Name field: label on top, then [input | Set Active | Duplicate] on one row
     const nameField = document.createElement('div');
     nameField.style.cssText = EnvironmentDialogStyles.nameField;
 
@@ -181,20 +178,6 @@ export class EnvironmentDialogUI {
       activeBadge.textContent = 'Active';
       activeBadge.style.cssText = EnvironmentDialogStyles.activeBadge;
       nameRow.appendChild(activeBadge);
-    } else {
-      const setActiveBtn = document.createElement('button');
-      setActiveBtn.textContent = 'Set Active';
-      setActiveBtn.style.cssText = EnvironmentDialogStyles.setActiveButton;
-      setActiveBtn.addEventListener('click', onSetActive);
-      nameRow.appendChild(setActiveBtn);
-    }
-
-    if (onDuplicate) {
-      const duplicateBtn = document.createElement('button');
-      duplicateBtn.textContent = 'Duplicate';
-      duplicateBtn.style.cssText = EnvironmentDialogStyles.setActiveButton;
-      duplicateBtn.addEventListener('click', onDuplicate);
-      nameRow.appendChild(duplicateBtn);
     }
 
     nameField.appendChild(nameLabel);
@@ -229,9 +212,7 @@ export class EnvironmentDialogUI {
   static createLayout(
     state: EnvironmentDialogState,
     onSelectEnv: (envId: string) => void,
-    onSetActive: (envId: string) => void,
     onNameChange: (newName: string) => void,
-    onDuplicate?: (envId: string) => void,
     onChange?: () => void
   ): HTMLDivElement {
     const layout = document.createElement('div');
@@ -248,8 +229,6 @@ export class EnvironmentDialogUI {
         selectedEnv,
         state.workingActiveId === selectedEnv.id,
         onNameChange,
-        () => onSetActive(selectedEnv.id),
-        onDuplicate ? () => onDuplicate(selectedEnv.id) : undefined,
         onChange
       );
       layout.appendChild(envDetails);
@@ -295,14 +274,17 @@ export class EnvironmentDialogUI {
   }
 
   /**
-   * Creates the tabs row: tab pills on the left, Delete/Close actions on the
-   * right. Edits are saved automatically, so there is no Save button.
+   * Groups the selected environment’s actions beside the tabs.
    */
   static createTabsRow(
     activeTab: DialogTab,
     onTabChange: (tab: DialogTab) => void,
     onClose: () => void,
-    onDeleteEnv?: () => void
+    environmentActions?: {
+      setActive?: () => void;
+      duplicate: () => void;
+      delete: () => void;
+    }
   ): HTMLDivElement {
     const row = document.createElement('div');
     row.style.cssText = EnvironmentDialogStyles.tabsRow;
@@ -317,7 +299,21 @@ export class EnvironmentDialogUI {
     autoSaveHint.style.cssText = EnvironmentDialogStyles.autoSaveHint;
     actions.appendChild(autoSaveHint);
 
-    if (onDeleteEnv) {
+    if (environmentActions?.setActive) {
+      const setActiveBtn = document.createElement('button');
+      setActiveBtn.textContent = 'Set Active';
+      setActiveBtn.style.cssText = EnvironmentDialogStyles.setActiveButton;
+      setActiveBtn.addEventListener('click', environmentActions.setActive);
+      actions.appendChild(setActiveBtn);
+    }
+
+    if (environmentActions) {
+      const duplicateBtn = document.createElement('button');
+      duplicateBtn.textContent = 'Duplicate';
+      duplicateBtn.style.cssText = EnvironmentDialogStyles.setActiveButton;
+      duplicateBtn.addEventListener('click', environmentActions.duplicate);
+      actions.appendChild(duplicateBtn);
+
       const deleteBtn = document.createElement('button');
       deleteBtn.textContent = 'Delete Environment';
       deleteBtn.style.cssText = EnvironmentDialogStyles.deleteAllButton;
@@ -327,7 +323,7 @@ export class EnvironmentDialogUI {
       deleteBtn.addEventListener('mouseleave', () => {
         deleteBtn.style.background = 'rgba(var(--error-color-rgb), 0.1)';
       });
-      deleteBtn.addEventListener('click', onDeleteEnv);
+      deleteBtn.addEventListener('click', environmentActions.delete);
       actions.appendChild(deleteBtn);
     }
 

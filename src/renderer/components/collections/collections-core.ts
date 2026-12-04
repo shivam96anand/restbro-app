@@ -228,7 +228,7 @@ export class CollectionsCore {
    */
   private handleFindShortcut(): void {
     const hasResponse = document.querySelector(
-      '#response-body #response-monaco-json-container, #response-body #response-monaco-xml-container, #response-body pre'
+      '#response-body #response-monaco-json-container, #response-body #response-monaco-xml-container, #response-body .raw-response-editor, #response-body pre'
     );
 
     if (!this.collectionsPanelActive && hasResponse) {
@@ -579,7 +579,8 @@ export class CollectionsCore {
 
   updateCollectionRequest(
     collectionId: string,
-    updatedRequest: ApiRequest
+    updatedRequest: ApiRequest,
+    deferSave = true
   ): void {
     // The collectionId passed might be a folder ID, so we need to find the actual request collection
     // by searching for the request by its ID
@@ -610,7 +611,7 @@ export class CollectionsCore {
       requestCollection.updatedAt = new Date();
 
       const event = new CustomEvent('collections-changed', {
-        detail: { collections: this.collections },
+        detail: { collections: this.collections, deferSave },
       });
       document.dispatchEvent(event);
 

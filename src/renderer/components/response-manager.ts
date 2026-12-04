@@ -22,7 +22,11 @@ export class ResponseManager {
   private loadingStartTime: number = 0;
   private loadingTimerInterval: number | null = null;
   private currentRequestId: string = 'default';
-  private pendingRequests: Map<string, number> = new Map();
+  private displayRevision = 0;
+  private pendingRequests = new Map<
+    string,
+    { startTime: number; mode: RequestMode }
+  >();
   private activeTabRequestId: string | null = null;
   private activeTabRequestMode: RequestMode = 'rest';
 
@@ -102,7 +106,8 @@ export class ResponseManager {
       this.state.currentResponse,
       tab,
       this.viewer.isJsonBody(),
-      this.viewer.isXmlBody()
+      this.viewer.isXmlBody(),
+      this.viewer.canFold()
     );
   }
 
@@ -112,13 +117,13 @@ export class ResponseManager {
       const startTime = customEvent.detail.timestamp;
       const requestId = customEvent.detail.requestId;
 
-      // Always track pending requests for tab-switch awareness
-      if (requestId) {
-        this.pendingRequests.set(requestId, startTime);
-      }
-
-      // Only show loading UI if this is the active tab's request
-      if (requestId && requestId === this.activeTabRequestId) {
+      if (!requestId) return;
+      const mode = customEvent.detail.requestMode ?? this.activeTabRequestMode;
+      this.pendingRequests.set(requestId, { startTime, mode });
+      if (
+        requestId === this.activeTabRequestId &&
+        mode === this.activeTabRequestMode
+      ) {
         this.showLoadingState(startTime);
       }
     });
@@ -127,18 +132,11 @@ export class ResponseManager {
       const customEvent = e as CustomEvent;
       const response = customEvent.detail.response;
       const requestId = customEvent.detail.request?.id;
-      const requestMode = (customEvent.detail.requestMode ||
-        this.activeTabRequestMode) as RequestMode;
-
-      // Always remove from pending
-      if (requestId) {
-        this.pendingRequests.delete(requestId);
-      }
-
-      // Only display if this response belongs to the currently active tab
-      if (requestId && requestId === this.activeTabRequestId) {
+      if (
+        this.finishPendingRequest(requestId, customEvent.detail.requestMode)
+      ) {
         this.hideLoadingState();
-        await this.displayResponse(response, requestMode);
+        await this.displayResponse(response, this.activeTabRequestMode);
       }
     });
 
@@ -146,11 +144,7 @@ export class ResponseManager {
       const customEvent = e as CustomEvent;
       const requestId = customEvent.detail.requestId;
 
-      if (requestId) {
-        this.pendingRequests.delete(requestId);
-      }
-
-      if (requestId && requestId === this.activeTabRequestId) {
+      if (this.finishPendingRequest(requestId)) {
         this.hideLoadingState();
         this.state.currentResponse = null;
         this.viewer.clear();
@@ -174,11 +168,7 @@ export class ResponseManager {
       const customEvent = e as CustomEvent;
       const requestId = customEvent.detail.requestId;
 
-      if (requestId) {
-        this.pendingRequests.delete(requestId);
-      }
-
-      if (requestId && requestId === this.activeTabRequestId) {
+      if (this.finishPendingRequest(requestId)) {
         this.handleRequestCancelled();
       }
     });
@@ -203,22 +193,50 @@ export class ResponseManager {
         | ResponseViewState
         | undefined;
 
-      if (response) {
-        this.hideLoadingState();
-        this.viewer.setLargeJsonPrettySelection(
-          this.currentRequestId,
-          viewState?.largeJsonPrettyResponseTimestamp
-        );
-        this.viewer.setMonacoViewStateSelection(
-          this.currentRequestId,
-          viewState?.monacoViewStateResponseTimestamp,
-          viewState?.monacoViewState
-        );
-        await this.displayResponse(response, this.activeTabRequestMode);
-      } else {
-        this.clearResponse();
-      }
+      await this.restoreResponse(response, viewState);
     });
+  }
+
+  private finishPendingRequest(
+    requestId?: string,
+    sentMode?: RequestMode
+  ): boolean {
+    if (!requestId) return false;
+    const mode =
+      sentMode ??
+      this.pendingRequests.get(requestId)?.mode ??
+      this.activeTabRequestMode;
+    this.pendingRequests.delete(requestId);
+    return (
+      requestId === this.activeTabRequestId &&
+      mode === this.activeTabRequestMode
+    );
+  }
+
+  private async restoreResponse(
+    response?: ApiResponse,
+    viewState?: ResponseViewState
+  ): Promise<void> {
+    this.viewer.setLargeJsonPrettySelection(
+      this.currentRequestId,
+      viewState?.largeJsonPrettyResponseTimestamp
+    );
+    this.viewer.setMonacoViewStateSelection(
+      this.currentRequestId,
+      viewState?.monacoViewStateResponseTimestamp,
+      viewState?.monacoViewState
+    );
+    const pending = this.activeTabRequestId
+      ? this.pendingRequests.get(this.activeTabRequestId)
+      : undefined;
+    if (pending?.mode === this.activeTabRequestMode) {
+      this.showLoadingState(pending.startTime);
+    } else if (response) {
+      this.hideLoadingState();
+      await this.displayResponse(response, this.activeTabRequestMode);
+    } else {
+      this.clearResponse();
+    }
   }
 
   private listenToTabChanges(): void {
@@ -233,34 +251,10 @@ export class ResponseManager {
         this.activeTabRequestMode = (activeTab.requestMode ||
           'rest') as RequestMode;
         this.currentRequestId = activeTab.id || 'default';
-        this.viewer.setLargeJsonPrettySelection(
-          this.currentRequestId,
-          activeTab.responseViewState?.largeJsonPrettyResponseTimestamp
+        await this.restoreResponse(
+          activeTab.response,
+          activeTab.responseViewState
         );
-        this.viewer.setMonacoViewStateSelection(
-          this.currentRequestId,
-          activeTab.responseViewState?.monacoViewStateResponseTimestamp,
-          activeTab.responseViewState?.monacoViewState
-        );
-
-        // Check if this tab has a pending request (still loading)
-        if (
-          this.activeTabRequestId &&
-          this.pendingRequests.has(this.activeTabRequestId)
-        ) {
-          const startTime = this.pendingRequests.get(this.activeTabRequestId)!;
-          this.showLoadingState(startTime);
-        } else if (activeTab.response) {
-          // Tab has a response — display it
-          this.hideLoadingState();
-          await this.displayResponse(
-            activeTab.response,
-            this.activeTabRequestMode
-          );
-        } else {
-          // No pending request, no response — clear
-          this.clearResponse();
-        }
       } else {
         this.activeTabRequestId = null;
         this.activeTabRequestMode = 'rest';
@@ -286,12 +280,14 @@ export class ResponseManager {
         this.state.currentResponse,
         this.state.activeTab,
         this.viewer.isJsonBody(),
-        this.viewer.isXmlBody()
+        this.viewer.isXmlBody(),
+        this.viewer.canFold()
       );
       this.tabs.updateActionButtons(
         !!this.state.currentResponse,
         this.viewer.isJsonBody(),
-        this.viewer.isXmlBody()
+        this.viewer.isXmlBody(),
+        this.viewer.canSearch()
       );
     });
   }
@@ -315,7 +311,10 @@ export class ResponseManager {
               tabId,
               requestId: this.activeTabRequestId,
               responseViewState: {
-                largeJsonPrettyResponseTimestamp: responseTimestamp,
+                largeJsonPrettyResponseTimestamp:
+                  customEvent.detail.selected === false
+                    ? undefined
+                    : responseTimestamp,
               },
             },
           })
@@ -348,21 +347,29 @@ export class ResponseManager {
     response: ApiResponse,
     requestMode: RequestMode = 'rest'
   ): Promise<void> {
+    const revision = ++this.displayRevision;
     this.state.currentResponse = response;
     this.viewer.setRequestId(this.currentRequestId);
     await this.viewer.displayResponse(response, requestMode);
+    if (
+      revision !== this.displayRevision ||
+      this.state.currentResponse !== response
+    )
+      return;
     this.tabs.updateTabs(response);
     this.tabs.setPrevResponsesContext(this.activeTabRequestId, response);
     this.tabs.updateActionButtons(
       true,
       this.viewer.isJsonBody(),
-      this.viewer.isXmlBody()
+      this.viewer.isXmlBody(),
+      this.viewer.canSearch()
     );
     this.actions.updateVisibility(
       response,
       this.state.activeTab,
       this.viewer.isJsonBody(),
-      this.viewer.isXmlBody()
+      this.viewer.isXmlBody(),
+      this.viewer.canFold()
     );
   }
 
@@ -399,6 +406,8 @@ export class ResponseManager {
   }
 
   private showLoadingState(startTime: number): void {
+    ++this.displayRevision;
+    this.state.currentResponse = null;
     this.loadingStartTime = startTime;
     this.hideLoadingState();
 
@@ -549,14 +558,8 @@ export class ResponseManager {
     if (!this.state.currentResponse || !this.state.currentResponse.body) return;
 
     try {
-      let textToCopy = this.state.currentResponse.body;
-
-      // Reuse parsed JSON from viewer when available to avoid expensive re-parsing.
-      const parsed = this.viewer.getParsedJson();
-      if (parsed !== null && parsed !== undefined) {
-        textToCopy = JSON.stringify(parsed, null, 2);
-      }
-
+      const textToCopy =
+        this.viewer.getJsonText() ?? this.state.currentResponse.body;
       navigator.clipboard
         .writeText(textToCopy)
         .then(() => {
@@ -593,15 +596,15 @@ export class ResponseManager {
       );
       return;
     }
-    const parsed = this.viewer.getParsedJson();
-    if (parsed === null || parsed === undefined) {
+    const text = this.viewer.getJsonText();
+    if (text === null) {
       this.showToast('No response body to open');
       return;
     }
     document.dispatchEvent(
       new CustomEvent('open-in-notepad', {
         detail: {
-          text: JSON.stringify(parsed),
+          text,
           title: 'response.json',
           language: 'json',
         },

@@ -330,3 +330,36 @@ code,
     }
   }
 }
+
+.raw-response-editor {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+
+  .raw-response-key,
+  .raw-response-punctuation {
+    color: var(--primary-color);
+  }
+
+  .raw-response-key {
+    font-weight: bold;
+  }
+
+  .raw-response-match {
+    background: rgba(var(--primary-color-rgb), 0.35);
+    outline: 1px solid var(--primary-color);
+  }
+
+  .floating-search-bar {
+    top: 4px;
+    right: 4px;
+  }
+}
+
+.json-fullscreen-modal .modal-content > .response-panel {
+  width: 100%;
+  min-width: 0;
+  background: var(--bg-primary);
+}

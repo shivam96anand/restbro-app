@@ -1,6 +1,5 @@
 import { ApiRequest } from '../../../shared/types';
 import { resolveSystemVariable } from '../../../shared/system-variables';
-import { buildFolderVars } from './variable-helper';
 
 export interface VariableSources {
   requestVars: Record<string, string>;
@@ -108,15 +107,8 @@ export async function resolveRequestVariables(
   request: ApiRequest
 ): Promise<ApiRequest> {
   try {
-    const state = await window.restbro.store.get();
-    const activeEnvironment = state.activeEnvironmentId
-      ? state.environments.find((e: any) => e.id === state.activeEnvironmentId)
-      : undefined;
-    const globals = state.globals || { variables: {} };
-    const folderVars = buildFolderVars(
-      request.collectionId,
-      state.collections || []
-    );
+    const { activeEnvironment, globals, folderVars } =
+      await window.restbro.store.getVariableContext(request.collectionId);
     const requestVars = request.variables || {};
 
     const vars: VariableSources = {

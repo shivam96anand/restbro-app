@@ -3,9 +3,13 @@ import { formatStatusLine } from '../../../shared/http-status';
 import { ResponseViewerConfig } from '../../types/response-types';
 import { MonacoJsonEditor } from '../request/MonacoJsonEditor';
 import { MonacoXmlEditor } from '../request/MonacoXmlEditor';
-import { JsonViewerUtilities } from '../json-viewer/utilities';
+import { parseXml, prettyPrintXml } from '../request/soap-xml-helpers';
+import { expandResponsePanel } from './fullscreen-response';
 import { openFullscreenXml } from './fullscreen-xml';
-import { jsonPathAtOffset } from './response-json-path';
+import { BodyStats } from './response-text';
+import { ResponseTextClient } from './response-text-client';
+import { RawResponseEditor } from './RawResponseEditor';
+import { showJsonExportModal } from '../export-modal';
 import { formatResponseTimestamp } from '../../utils/format-timestamp';
 import { showFontSizeIndicator } from '../../utils/font-size-indicator';
 import {
@@ -18,21 +22,26 @@ import {
 export type ResponseViewMode = 'pretty' | 'raw';
 
 export class ResponseViewer {
-  private static readonly LARGE_JSON_RAW_THRESHOLD_BYTES = 2 * 1024 * 1024;
+  private static readonly LARGE_BODY_THRESHOLD_BYTES = 2 * 1024 * 1024;
   private static readonly JSON_SNIFF_LIMIT_BYTES = 256 * 1024;
 
   private container: HTMLElement;
   private monacoEditor: MonacoJsonEditor | null = null;
   private monacoXmlEditor: MonacoXmlEditor | null = null;
   private currentFormatter: 'json' | 'xml' | 'plain' | null = null;
-  private parsedJsonData: unknown | null = null;
+  private textClient: ResponseTextClient | null = null;
+  private bodyStats: BodyStats | null = null;
+  private formattedJson: string | null = null;
+  private formattedXml: string | null = null;
+  private rawEditor: RawResponseEditor | null = null;
+  private largeBody = false;
+  private modeRevision = 0;
+  private closeFullscreen?: () => void;
   private detectedJsonBody = false;
   private currentSoapFault = false;
   private currentRequestId: string = 'default';
   private currentResponseTimestamp: number | null = null;
-  private rawViewMode = false;
   private currentRawBody: string | null = null;
-  private lastResponseTimestamps: Map<string, number> = new Map();
   private largeJsonPrettySelections: Map<string, number> = new Map();
   private monacoViewStateSelections: Map<
     string,
@@ -43,7 +52,6 @@ export class ResponseViewer {
   private wordWrap = true;
   private fontSize = getBodyFontSize();
   private viewMode: ResponseViewMode = 'pretty';
-  private rawPreElement: HTMLPreElement | null = null;
   private jsonPathDisposable: (() => void) | null = null;
 
   constructor(
@@ -51,7 +59,11 @@ export class ResponseViewer {
     private config: ResponseViewerConfig
   ) {
     this.container = container;
-    this.setupViewerElements();
+    this.ensureResponseSections();
+    document.addEventListener(
+      BODY_FONT_SIZE_CHANGED_EVENT,
+      this.onFontSizeChanged
+    );
   }
 
   public setRequestId(requestId: string): void {
@@ -115,18 +127,13 @@ export class ResponseViewer {
     return snapshot;
   }
 
-  private setupViewerElements(): void {
-    // Ensure we have the necessary response sections
-    this.ensureResponseSections();
-
-    document.addEventListener(BODY_FONT_SIZE_CHANGED_EVENT, (e) => {
-      const next = (e as CustomEvent).detail?.fontSize;
-      if (typeof next !== 'number' || next === this.fontSize) return;
-      this.fontSize = next;
-      this.applyViewPrefs();
-      this.emitControlsState();
-    });
-  }
+  private readonly onFontSizeChanged = (e: Event): void => {
+    const next = (e as CustomEvent).detail?.fontSize;
+    if (typeof next !== 'number' || next === this.fontSize) return;
+    this.fontSize = next;
+    this.applyViewPrefs();
+    this.emitControlsState();
+  };
 
   private ensureResponseSections(): void {
     const bodySection = this.container.querySelector('#response-body');
@@ -166,35 +173,39 @@ export class ResponseViewer {
     response: ApiResponse,
     requestMode: RequestMode = 'rest'
   ): Promise<void> {
-    const lastTimestamp = this.lastResponseTimestamps.get(
-      this.currentRequestId
-    );
+    this.textClient?.dispose();
+    this.disposeEditors();
+    this.modeRevision++;
     this.currentResponseTimestamp = response.timestamp;
-
-    if (response.timestamp !== lastTimestamp) {
-      // NOTE: we used to console.log every response (size, requestId) here.
-      // That leaked response metadata to devtools by default and added noise
-      // for users who open devtools to debug their own requests. If you need
-      // this for local debugging, gate it behind a debug flag — do NOT log
-      // unconditionally. The same applies anywhere else in the response
-      // pipeline: response bodies / headers may contain Authorization tokens.
-      this.lastResponseTimestamps.set(
-        this.currentRequestId,
-        response.timestamp
-      );
-    }
-
-    // Cache the untouched body and reset to the formatted view for each new
-    // response (word-wrap / font-size preferences intentionally persist).
     this.currentRawBody = response.body ?? '';
     this.viewMode = 'pretty';
-    this.rawPreElement = null;
+    this.largeBody = false;
+    this.formattedJson = null;
+    this.formattedXml = null;
+    this.bodyStats = null;
+    this.currentFormatter = null;
+    this.detectedJsonBody = false;
+    const client = new ResponseTextClient(this.currentRawBody);
+    this.textClient = client;
 
-    await this.updateResponseBody(response, requestMode);
     this.updateResponseHeaders(response);
     this.updateResponseCookies(response);
     this.updateResponseMeta(response);
     this.updateTruncationBanner(response);
+    const stats = client.run({ type: 'stats' });
+    const size = Math.max(response.size || 0, response.body?.length ?? 0);
+    const threshold = ResponseViewer.LARGE_BODY_THRESHOLD_BYTES;
+    // Wire size can be compressed. UTF-8 may also use up to three bytes per UTF-16 code unit.
+    this.largeBody = size >= threshold;
+    if (!this.largeBody && (response.body?.length ?? 0) * 3 >= threshold) {
+      const counts = await stats;
+      if (client !== this.textClient) return;
+      this.largeBody = (counts?.bytes ?? 0) >= threshold;
+    }
+    await this.updateResponseBody(response, requestMode, client);
+    const counts = await stats;
+    if (this.textClient !== client) return;
+    this.bodyStats = counts ?? null;
     this.afterBodyRendered();
   }
 
@@ -212,20 +223,21 @@ export class ResponseViewer {
       existing?.remove();
       return;
     }
-    if (existing) return;
-    const banner = document.createElement('div');
+    const banner = existing ?? document.createElement('div');
     banner.id = 'response-truncated-banner';
     banner.className = 'response-truncated-banner';
     const sizeMb = response.truncatedSize
       ? (response.truncatedSize / 1024 / 1024).toFixed(2)
       : '?';
     banner.textContent = `Response truncated — body exceeded the configured size limit (~${sizeMb} MB shown).`;
-    bodyContainer.parentElement?.insertBefore(banner, bodyContainer);
+    if (!existing)
+      bodyContainer.parentElement?.insertBefore(banner, bodyContainer);
   }
 
   private async updateResponseBody(
     response: ApiResponse,
-    requestMode: RequestMode
+    requestMode: RequestMode,
+    client: ResponseTextClient
   ): Promise<void> {
     const bodyElement = document.getElementById('response-body');
     if (!bodyElement) return;
@@ -233,9 +245,8 @@ export class ResponseViewer {
     if (!response.body) {
       bodyElement.innerHTML =
         '<div class="response-placeholder">No response body</div>';
-      this.disposeMonaco();
+      this.disposeEditors();
       this.currentFormatter = null;
-      this.parsedJsonData = null;
       this.detectedJsonBody = false;
       this.currentSoapFault = false;
       this.updateSoapFaultBadge(false);
@@ -252,7 +263,6 @@ export class ResponseViewer {
     if (this.isImageContentType(contentType) && response.body) {
       this.setupImageView(bodyElement, response.body, contentType);
       this.currentFormatter = 'plain';
-      this.parsedJsonData = null;
       this.detectedJsonBody = false;
       this.updateSoapFaultBadge(false);
       this.emitModeChanged();
@@ -265,9 +275,8 @@ export class ResponseViewer {
       response.body &&
       response.status < 400
     ) {
-      this.setupHtmlPreview(bodyElement, response.body);
       this.currentFormatter = 'plain';
-      this.parsedJsonData = null;
+      this.setupHtmlPreview(bodyElement, response.body);
       this.detectedJsonBody = false;
       this.updateSoapFaultBadge(false);
       this.emitModeChanged();
@@ -276,112 +285,68 @@ export class ResponseViewer {
 
     const isXmlMode =
       requestMode === 'soap' || this.isXmlContentType(contentType);
-    if (isXmlMode) {
-      const xmlParseResult = this.tryParseXml(response.body);
-      if (xmlParseResult.ok && xmlParseResult.document) {
-        const formattedXml = this.prettyPrintXml(xmlParseResult.document);
-        const hasSoapFault = this.hasSoapFault(xmlParseResult.document);
-        this.setupXmlView(bodyElement, formattedXml, hasSoapFault);
-        this.currentFormatter = 'xml';
-        this.parsedJsonData = null;
-        this.detectedJsonBody = false;
-        this.currentSoapFault = hasSoapFault;
-        this.updateSoapFaultBadge(hasSoapFault);
-        this.emitModeChanged();
-        return;
-      }
-    }
-
-    const responseBytes = this.getResponseBytes(response);
-    const isJsonContentType = this.isJsonContentType(contentType);
-
-    // For large responses, use a lightweight heuristic (content-type or first char)
-    // so the banner appears even if the body was truncated or JSON.parse fails.
-    if (responseBytes >= ResponseViewer.LARGE_JSON_RAW_THRESHOLD_BYTES) {
-      const looksLikeJson =
-        isJsonContentType || this.bodyLooksLikeJson(response.body);
-
-      if (looksLikeJson) {
-        const shouldAutoPretty =
-          this.largeJsonPrettySelections.get(this.currentRequestId) ===
-          response.timestamp;
-        if (shouldAutoPretty) {
-          const parseResult = this.tryParseJson(response.body);
-          if (parseResult.ok && parseResult.value !== null) {
-            const mounted = await this.setupJsonViewer(
-              bodyElement,
-              parseResult.value,
-              response.size
-            );
-            if (mounted) {
-              this.currentFormatter = 'json';
-              this.parsedJsonData = parseResult.value;
-              this.detectedJsonBody = true;
-              this.emitModeChanged();
-              return;
-            }
-          }
-        }
-
-        this.setupLargeJsonPreview(
-          bodyElement,
-          response.body,
-          response.size,
+    const bytes = Math.max(response.size || 0, response.body.length);
+    const jsonType = this.isJsonContentType(contentType);
+    const looksLikeJson = this.bodyLooksLikeJson(response.body);
+    if (this.largeBody) {
+      const looksLikeXml = isXmlMode && !looksLikeJson;
+      this.detectedJsonBody = !looksLikeXml && (jsonType || looksLikeJson);
+      this.currentFormatter = looksLikeXml
+        ? 'xml'
+        : this.detectedJsonBody
+          ? 'json'
+          : 'plain';
+      this.viewMode = 'raw';
+      this.setupRawView(bodyElement, response.body);
+      this.updateSoapFaultBadge(false);
+      this.emitModeChanged();
+      if (
+        this.detectedJsonBody &&
+        this.largeJsonPrettySelections.get(this.currentRequestId) ===
           response.timestamp
-        );
-        this.currentFormatter = 'plain';
-        this.parsedJsonData = null;
+      )
+        await this.setViewMode('pretty');
+      return;
+    }
+
+    if (isXmlMode && this.formatXml(response.body)) {
+      this.setupXmlView(bodyElement, this.formattedXml!, this.currentSoapFault);
+      this.currentFormatter = 'xml';
+      this.updateSoapFaultBadge(this.currentSoapFault);
+      this.emitModeChanged();
+      return;
+    }
+
+    if (
+      jsonType ||
+      looksLikeJson ||
+      bytes <= ResponseViewer.JSON_SNIFF_LIMIT_BYTES
+    ) {
+      const formatted = await client.run({ type: 'pretty' });
+      if (this.textClient !== client) return;
+      if (formatted != null) {
+        this.formattedJson = formatted;
+        this.currentFormatter = 'json';
         this.detectedJsonBody = true;
+        this.setupJsonViewer(bodyElement, formatted);
+        this.updateSoapFaultBadge(false);
         this.emitModeChanged();
         return;
       }
     }
 
-    const shouldSniffJson =
-      !isJsonContentType &&
-      responseBytes <= ResponseViewer.JSON_SNIFF_LIMIT_BYTES;
-
-    let parsedJson: unknown | null = null;
-    let detectedJson = false;
-
-    if (isJsonContentType || shouldSniffJson) {
-      const parseResult = this.tryParseJson(response.body);
-      detectedJson = parseResult.ok;
-      parsedJson = parseResult.value;
-    }
-
-    if (detectedJson && parsedJson !== null) {
-      const mounted = await this.setupJsonViewer(
+    if (response.status >= 400) {
+      this.setupErrorBodyView(
         bodyElement,
-        parsedJson,
-        response.size
+        response.body,
+        response.status,
+        response.statusText
       );
-      if (mounted) {
-        this.currentFormatter = 'json';
-        this.parsedJsonData = parsedJson;
-        this.detectedJsonBody = true;
-      } else {
-        this.currentFormatter = 'plain';
-        this.parsedJsonData = null;
-        this.detectedJsonBody = false;
-      }
     } else {
-      if (response.status >= 400) {
-        this.setupErrorBodyView(
-          bodyElement,
-          response.body,
-          response.status,
-          response.statusText
-        );
-      } else {
-        this.setupPlainTextView(bodyElement, response.body);
-      }
-      this.currentFormatter = 'plain';
-      this.parsedJsonData = null;
-      this.detectedJsonBody = false;
-      this.currentSoapFault = false;
+      this.setupPlainTextView(bodyElement, response.body);
     }
-
+    this.currentFormatter = 'plain';
+    this.detectedJsonBody = false;
     this.updateSoapFaultBadge(this.currentSoapFault);
     this.emitModeChanged();
   }
@@ -391,8 +356,7 @@ export class ResponseViewer {
     xml: string,
     hasSoapFault: boolean
   ): void {
-    this.disposeMonaco();
-    this.parsedJsonData = null;
+    this.disposeEditors();
 
     const wrapper = document.createElement('div');
     wrapper.className = `xml-response-wrapper${hasSoapFault ? ' has-soap-fault' : ''}`;
@@ -424,113 +388,53 @@ export class ResponseViewer {
     });
   }
 
-  private async setupJsonViewer(
-    container: HTMLElement,
-    jsonData: any,
-    _responseSize?: number
-  ): Promise<boolean> {
-    this.disposeMonaco();
-    container.innerHTML = '';
-
-    const jsonContainer = document.createElement('div');
-    jsonContainer.id = 'response-monaco-json-container';
-    jsonContainer.style.width = '100%';
-    jsonContainer.style.height = '100%';
-    jsonContainer.style.minHeight = '0';
-
-    container.appendChild(jsonContainer);
-
+  private setupJsonViewer(container: HTMLElement, formatted: string): void {
+    this.disposeEditors();
+    const host = document.createElement('div');
+    host.id = 'response-monaco-json-container';
+    host.style.cssText = 'width:100%;height:100%;min-height:0;';
+    container.replaceChildren(host);
     try {
-      const formattedJson = JSON.stringify(jsonData, null, 2);
       this.monacoEditor = new MonacoJsonEditor({
-        container: jsonContainer,
-        value: formattedJson,
-        onChange: () => {
-          /* read-only, no-op */
-        },
+        container: host,
+        value: formatted,
+        onChange: () => {},
         readOnly: true,
         toggleFindShortcut: true,
       });
       this.tryRestoreMonacoViewState();
-      return true;
-    } catch (error) {
-      console.error('Failed to initialize Monaco JSON viewer:', error);
-      this.setupPlainTextView(container, JSON.stringify(jsonData, null, 2));
-      return false;
+    } catch {
+      this.setupRawView(container, this.currentRawBody ?? formatted);
+      this.viewMode = 'raw';
     }
   }
 
-  private setupLargeJsonPreview(
-    container: HTMLElement,
-    content: string,
-    responseSize?: number,
-    responseTimestamp?: number
-  ): void {
-    this.disposeMonaco();
-
-    const notice = document.createElement('div');
-    notice.className = 'large-json-notice';
-
-    const message = document.createElement('div');
-    message.className = 'large-json-notice__message';
-    message.textContent = `Large JSON response shown as raw text by default.`;
-
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = 'Pretty Print';
-    button.className = 'response-action-btn';
-
-    button.addEventListener('click', async () => {
-      button.disabled = true;
-      button.textContent = 'Formatting...';
-
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-
-      const parseResult = this.tryParseJson(content);
-      if (!parseResult.ok || parseResult.value === null) {
-        button.disabled = false;
-        button.textContent = 'Pretty Print';
-        return;
-      }
-
-      const mounted = await this.setupJsonViewer(
-        container,
-        parseResult.value,
-        responseSize
-      );
-      if (!mounted) {
-        button.disabled = false;
-        button.textContent = 'Pretty Print';
-        return;
-      }
-
-      this.currentFormatter = 'json';
-      this.parsedJsonData = parseResult.value;
-      this.detectedJsonBody = true;
-      if (typeof responseTimestamp === 'number') {
-        this.largeJsonPrettySelections.set(
-          this.currentRequestId,
-          responseTimestamp
-        );
-        document.dispatchEvent(
-          new CustomEvent('response-large-json-pretty-selected', {
-            detail: {
-              tabId: this.currentRequestId,
-              responseTimestamp,
-            },
-          })
-        );
-      }
-      this.emitModeChanged();
-    });
-
-    notice.appendChild(message);
-    notice.appendChild(button);
-
-    const preElement = this.buildPlainTextElement(content);
-    container.innerHTML = '';
-    container.appendChild(notice);
-    container.appendChild(preElement);
+  private setupRawView(container: HTMLElement, content: string): void {
+    this.disposeEditors();
+    const host = document.createElement('div');
+    container.replaceChildren(host);
+    if (this.largeBody && this.isEditorBody()) {
+      const notice = document.createElement('div');
+      notice.className = 'large-json-notice';
+      const message = document.createElement('span');
+      message.className = 'large-json-notice__message';
+      message.textContent = `Large ${this.currentFormatter?.toUpperCase()} response shown as raw text.`;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'response-action-btn';
+      button.textContent = 'Pretty Print';
+      button.addEventListener('click', () => void this.setViewMode('pretty'));
+      notice.append(message, button);
+      container.prepend(notice);
+    }
+    this.rawEditor = new RawResponseEditor(
+      host,
+      content,
+      this.textClient!,
+      this.wordWrap,
+      this.fontSize,
+      this.currentFormatter ?? 'plain'
+    );
   }
 
   private setupErrorBodyView(
@@ -539,8 +443,7 @@ export class ResponseViewer {
     status: number,
     statusText: string
   ): void {
-    this.disposeMonaco();
-    this.parsedJsonData = null;
+    this.disposeEditors();
 
     const wrapper = document.createElement('div');
     wrapper.style.cssText =
@@ -649,8 +552,7 @@ export class ResponseViewer {
   }
 
   private setupPlainTextView(container: HTMLElement, content: string): void {
-    this.disposeMonaco();
-    this.parsedJsonData = null;
+    this.disposeEditors();
 
     const preElement = this.buildPlainTextElement(content);
     container.innerHTML = '';
@@ -963,66 +865,49 @@ export class ResponseViewer {
 
   /** Open Monaco's native find widget (single unified search bar) */
   public triggerMonacoSearch(): void {
-    this.activeEditor()?.triggerFind();
+    (this.rawEditor ?? this.activeEditor())?.triggerFind();
   }
 
   public toggleMonacoSearch(): void {
-    this.activeEditor()?.toggleFind();
+    (this.rawEditor ?? this.activeEditor())?.toggleFind();
   }
 
   public search(query: string): void {
-    const editor = this.activeEditor();
-    if (editor) {
-      editor.triggerFind();
-    } else if (this.currentFormatter === 'plain') {
-      this.searchInPlainText(query);
-    }
+    if (this.rawEditor) this.rawEditor.search(query);
+    else this.activeEditor()?.triggerFind();
   }
 
   public navigateSearch(direction: number): void {
-    const editor = this.activeEditor()?.getEditor();
-    if (!editor) return;
-    if (direction > 0) {
-      editor.getAction('editor.action.nextMatchFindAction')?.run();
-    } else {
-      editor.getAction('editor.action.previousMatchFindAction')?.run();
+    if (this.rawEditor) {
+      void this.rawEditor.navigate(direction);
+      return;
     }
+    const action =
+      direction > 0
+        ? 'editor.action.nextMatchFindAction'
+        : 'editor.action.previousMatchFindAction';
+    void this.activeEditor()?.getEditor()?.getAction(action)?.run();
   }
 
   public getSearchInfo(): { total: number; current: number } {
-    // Monaco manages search internally via its find widget
-    return { total: 0, current: 0 };
-  }
-
-  private searchInPlainText(query: string): void {
-    // Basic text search implementation
-    const bodyElement = document.getElementById('response-body');
-    const codeElement = bodyElement?.querySelector('code');
-
-    if (codeElement && query) {
-      const content = codeElement.textContent || '';
-      const regex = new RegExp(
-        query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
-        'gi'
-      );
-      const highlightedContent = content.replace(regex, '<mark>$&</mark>');
-      codeElement.innerHTML = highlightedContent;
-    }
+    return this.rawEditor?.getSearchInfo() ?? { total: 0, current: 0 };
   }
 
   public clearSearch(): void {
-    const editor = this.activeEditor()?.getEditor();
-    editor?.getAction('closeFindWidget')?.run();
-    // Clear plain text search highlights
-    const bodyElement = document.getElementById('response-body');
-    const codeElement = bodyElement?.querySelector('code');
-    if (codeElement) {
-      const content = codeElement.innerHTML.replace(
-        /<mark>(.*?)<\/mark>/gi,
-        '$1'
-      );
-      codeElement.innerHTML = content;
-    }
+    if (this.rawEditor) this.rawEditor.clearSearch();
+    else
+      void this.activeEditor()
+        ?.getEditor()
+        ?.getAction('closeFindWidget')
+        ?.run();
+  }
+
+  public canSearch(): boolean {
+    return !!(this.rawEditor || this.activeEditor());
+  }
+
+  public canFold(): boolean {
+    return !!this.activeEditor();
   }
 
   public collapseAll(): void {
@@ -1034,7 +919,7 @@ export class ResponseViewer {
   }
 
   public scrollToTop(): void {
-    const editor = this.activeEditor();
+    const editor = this.rawEditor ?? this.activeEditor();
     if (editor) {
       editor.scrollToTop();
       return;
@@ -1046,7 +931,7 @@ export class ResponseViewer {
   }
 
   public scrollToBottom(): void {
-    const editor = this.activeEditor();
+    const editor = this.rawEditor ?? this.activeEditor();
     if (editor) {
       editor.scrollToBottom();
       return;
@@ -1062,28 +947,47 @@ export class ResponseViewer {
 
   public openFullscreen(): void {
     const xml = this.getPrettyXml();
-    if (xml !== null) {
+    if (xml !== null && this.viewMode === 'pretty') {
       openFullscreenXml(xml, this.currentSoapFault);
       return;
     }
-    if (this.parsedJsonData) {
-      JsonViewerUtilities.openFullscreenMonaco(this.parsedJsonData);
+    if (
+      (this.isJsonBody() || this.isXmlBody()) &&
+      this.currentRawBody != null
+    ) {
+      // Expand the live view, preserving its virtualized document, search and selection.
+      const panel =
+        this.container
+          .querySelector('#response-body')
+          ?.closest<HTMLElement>('.response-panel') ?? this.container;
+      if (panel === document.body) return;
+      if (this.closeFullscreen) this.closeFullscreen();
+      else
+        this.closeFullscreen = expandResponsePanel(panel, () => {
+          this.closeFullscreen = undefined;
+        });
     }
   }
 
   /** Pretty-printed XML body, or null when the body isn't XML. Falls back to the raw text. */
   public getPrettyXml(): string | null {
     if (this.currentFormatter !== 'xml' || !this.currentRawBody) return null;
-    const parsed = this.tryParseXml(this.currentRawBody);
-    return parsed.ok && parsed.document
-      ? this.prettyPrintXml(parsed.document)
-      : this.currentRawBody;
+    return this.formattedXml ?? this.currentRawBody;
   }
 
   public exportJson(): void {
-    if (this.parsedJsonData && this.currentFormatter === 'json') {
-      JsonViewerUtilities.exportJson(this.parsedJsonData);
-    }
+    const body = this.currentRawBody;
+    if (body == null || !this.isJsonBody()) return;
+    showJsonExportModal(body, {
+      serialize: async (format) => {
+        const client = new ResponseTextClient(body);
+        try {
+          return (await client.run({ type: format })) ?? null;
+        } finally {
+          client.dispose();
+        }
+      },
+    });
   }
 
   public isJsonBody(): boolean {
@@ -1094,16 +998,27 @@ export class ResponseViewer {
     return this.currentFormatter === 'xml';
   }
 
-  public getParsedJson(): unknown | null {
-    return this.parsedJsonData;
+  public getJsonText(): string | null {
+    if (!this.isJsonBody()) return null;
+    return this.viewMode === 'pretty'
+      ? (this.formattedJson ?? this.currentRawBody)
+      : this.currentRawBody;
   }
 
   public clear(): void {
+    this.closeFullscreen?.();
+    this.textClient?.dispose();
+    this.textClient = null;
+    this.bodyStats = null;
+    this.formattedJson = null;
+    this.formattedXml = null;
+    this.modeRevision++;
+    document.getElementById('response-truncated-banner')?.remove();
     const bodyElement = document.getElementById('response-body');
     const headersElement = document.getElementById('response-headers');
     const timestampElement = document.getElementById('response-timestamp');
 
-    this.disposeMonaco();
+    this.disposeEditors();
 
     if (bodyElement) {
       bodyElement.innerHTML =
@@ -1154,12 +1069,10 @@ export class ResponseViewer {
 
     this.currentFormatter = null;
     this.currentResponseTimestamp = null;
-    this.parsedJsonData = null;
     this.detectedJsonBody = false;
     this.currentSoapFault = false;
     this.currentRawBody = null;
     this.viewMode = 'pretty';
-    this.rawPreElement = null;
     this.clearJsonPathTracking();
     this.emitJsonPath(null);
     this.updateSoapFaultBadge(false);
@@ -1181,65 +1094,6 @@ export class ResponseViewer {
       return;
 
     this.monacoEditor.restoreViewState(persistedState.viewState);
-  }
-
-  private tryParseJson(str: string): { ok: boolean; value: unknown | null } {
-    const normalized = this.normalizePotentialJson(str);
-
-    try {
-      return { ok: true, value: JSON.parse(normalized) };
-    } catch {
-      // Some APIs prepend/append non-JSON wrappers.
-      const extracted = this.extractLikelyJson(normalized);
-      if (!extracted) {
-        return { ok: false, value: null };
-      }
-
-      try {
-        return { ok: true, value: JSON.parse(extracted) };
-      } catch {
-        return { ok: false, value: null };
-      }
-    }
-  }
-
-  private normalizePotentialJson(value: string): string {
-    let normalized = value || '';
-
-    // Remove UTF-8 BOM.
-    if (normalized.charCodeAt(0) === 0xfeff) {
-      normalized = normalized.slice(1);
-    }
-
-    normalized = normalized.trim();
-
-    // Remove common XSSI prefix.
-    normalized = normalized.replace(/^\)\]\}',?\s*/, '');
-
-    return normalized;
-  }
-
-  private extractLikelyJson(value: string): string | null {
-    const firstObject = value.indexOf('{');
-    const firstArray = value.indexOf('[');
-
-    let start = -1;
-    if (firstObject >= 0 && firstArray >= 0) {
-      start = Math.min(firstObject, firstArray);
-    } else if (firstObject >= 0) {
-      start = firstObject;
-    } else if (firstArray >= 0) {
-      start = firstArray;
-    }
-
-    if (start < 0) return null;
-
-    const lastObject = value.lastIndexOf('}');
-    const lastArray = value.lastIndexOf(']');
-    const end = Math.max(lastObject, lastArray);
-
-    if (end <= start) return null;
-    return value.slice(start, end + 1);
   }
 
   private bodyLooksLikeJson(body: string): boolean {
@@ -1277,18 +1131,12 @@ export class ResponseViewer {
     return /\b(application|text)\/(.+\+)?xml\b/i.test(contentType);
   }
 
-  private tryParseXml(str: string): { ok: boolean; document?: Document } {
-    try {
-      const parser = new DOMParser();
-      const documentNode = parser.parseFromString(str, 'application/xml');
-      const parserError = documentNode.querySelector('parsererror');
-      if (parserError) {
-        return { ok: false };
-      }
-      return { ok: true, document: documentNode };
-    } catch {
-      return { ok: false };
-    }
+  private formatXml(raw: string): boolean {
+    const parsed = parseXml(raw);
+    if (!parsed.document) return false;
+    this.currentSoapFault = this.hasSoapFault(parsed.document);
+    this.formattedXml = prettyPrintXml(parsed.document, raw);
+    return true;
   }
 
   private hasSoapFault(documentNode: Document): boolean {
@@ -1298,89 +1146,10 @@ export class ResponseViewer {
     );
   }
 
-  private prettyPrintXml(documentNode: Document): string {
-    const serializeNode = (node: Node, depth: number): string => {
-      const indent = '  '.repeat(depth);
-
-      if (node.nodeType === Node.TEXT_NODE) {
-        const text = (node.nodeValue || '').trim();
-        return text ? `${indent}${text}\n` : '';
-      }
-
-      if (node.nodeType !== Node.ELEMENT_NODE) {
-        return '';
-      }
-
-      const element = node as Element;
-      const attrs = Array.from(element.attributes)
-        .map((attr) => `${attr.name}=\"${attr.value}\"`)
-        .join(' ');
-      const openTag = attrs
-        ? `<${element.tagName} ${attrs}>`
-        : `<${element.tagName}>`;
-
-      const children = Array.from(element.childNodes).filter(
-        (child) =>
-          child.nodeType === Node.ELEMENT_NODE ||
-          (child.nodeType === Node.TEXT_NODE && (child.nodeValue || '').trim())
-      );
-
-      if (children.length === 0) {
-        return `${indent}${openTag.replace('>', '/>')}\n`;
-      }
-
-      const textOnly = children.every(
-        (child) => child.nodeType === Node.TEXT_NODE
-      );
-      if (textOnly) {
-        const text = children
-          .map((child) => (child.nodeValue || '').trim())
-          .join('');
-        return `${indent}${openTag}${text}</${element.tagName}>\n`;
-      }
-
-      let result = `${indent}${openTag}\n`;
-      children.forEach((child) => {
-        result += serializeNode(child, depth + 1);
-      });
-      result += `${indent}</${element.tagName}>\n`;
-      return result;
-    };
-
-    const declaration = '<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n';
-    return `${declaration}${serializeNode(documentNode.documentElement, 0).trimEnd()}`;
-  }
-
-  private escapeHtml(value: string): string {
-    return value
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
-  }
-
-  private highlightSoapFault(xml: string): string {
-    const escaped = this.escapeHtml(xml);
-    return escaped.replace(
-      /(&lt;\/?[\w:-]*Fault(?:\s+[^&]*?)?&gt;)/g,
-      '<span class=\"soap-fault-node\">$1</span>'
-    );
-  }
-
   private updateSoapFaultBadge(hasFault: boolean): void {
     const faultChip = document.getElementById('meta-soap-fault');
     if (!faultChip) return;
     faultChip.style.display = hasFault ? 'inline-flex' : 'none';
-  }
-
-  private getResponseBytes(response: ApiResponse): number {
-    const transferBytes =
-      response.size && response.size > 0 ? response.size : 0;
-    const bodyBytes = this.getResponseBytesFromBody(response.body || '');
-    return Math.max(transferBytes, bodyBytes);
-  }
-
-  private getResponseBytesFromBody(body: string): number {
-    return new TextEncoder().encode(body).length;
   }
 
   private emitModeChanged(): void {
@@ -1437,68 +1206,93 @@ export class ResponseViewer {
   }
 
   /** Byte / char / line counts for the raw response body. */
-  public getBodyStats(): {
-    chars: number;
-    bytes: number;
-    lines: number;
-  } | null {
-    if (this.currentRawBody == null) return null;
-    const body = this.currentRawBody;
-    return {
-      chars: body.length,
-      bytes: new TextEncoder().encode(body).length,
-      lines: body.length ? body.split('\n').length : 0,
-    };
+  public getBodyStats(): BodyStats | null {
+    return this.bodyStats;
   }
 
-  /** Switch between the formatted (pretty) and raw text view. */
   public async setViewMode(mode: ResponseViewMode): Promise<void> {
-    if (mode === this.viewMode) return;
-    if (!this.getAvailableViewModes().includes(mode)) return;
+    if (mode === this.viewMode || !this.getAvailableViewModes().includes(mode))
+      return;
     const body = document.getElementById('response-body');
-    if (!body) return;
-
+    const client = this.textClient;
+    if (!body || !client) return;
+    const revision = ++this.modeRevision;
     this.viewMode = mode;
 
     if (mode === 'raw') {
-      this.disposeMonaco();
-      this.clearJsonPathTracking();
-      const pre = this.buildPlainTextElement(this.currentRawBody ?? '');
-      this.rawPreElement = pre;
-      body.innerHTML = '';
-      body.appendChild(pre);
+      this.setupRawView(body, this.currentRawBody ?? '');
     } else {
-      this.rawPreElement = null;
-      if (this.currentFormatter === 'json' && this.parsedJsonData !== null) {
-        await this.setupJsonViewer(body, this.parsedJsonData);
-      } else if (
-        this.currentFormatter === 'xml' &&
-        this.currentRawBody != null
-      ) {
-        const parsed = this.tryParseXml(this.currentRawBody);
-        if (parsed.ok && parsed.document) {
-          this.setupXmlView(
-            body,
-            this.prettyPrintXml(parsed.document),
-            this.currentSoapFault
-          );
+      const notice = body.querySelector('.large-json-notice');
+      const button = notice?.querySelector('button');
+      if (button) {
+        button.disabled = true;
+        button.textContent = 'Formatting…';
+      }
+      const isJson = this.isJsonBody();
+      if (!isJson && this.formattedXml == null && this.currentRawBody != null) {
+        if (this.largeBody)
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        if (client !== this.textClient || revision !== this.modeRevision)
+          return;
+        this.formatXml(this.currentRawBody);
+      }
+      const formatted = isJson
+        ? (this.formattedJson ?? (await client.run({ type: 'pretty' })))
+        : this.formattedXml;
+      if (client !== this.textClient || revision !== this.modeRevision) return;
+      if (formatted == null) {
+        this.viewMode = 'raw';
+        const message = notice?.querySelector('.large-json-notice__message');
+        if (message)
+          message.textContent = `Could not format this response as ${isJson ? 'JSON' : 'XML'}.`;
+        if (button) {
+          button.disabled = false;
+          button.textContent = 'Pretty Print';
         }
+      } else if (!isJson) {
+        this.setupXmlView(body, formatted, this.currentSoapFault);
+        this.updateSoapFaultBadge(this.currentSoapFault);
+      } else {
+        this.formattedJson = formatted;
+        this.setupJsonViewer(body, formatted);
       }
     }
-
+    this.rememberLargeJsonViewMode();
+    this.emitModeChanged();
     this.afterBodyRendered();
+  }
+
+  private rememberLargeJsonViewMode(): void {
+    const timestamp = this.currentResponseTimestamp;
+    if (!this.largeBody || !this.isJsonBody() || timestamp === null) return;
+    const selected = this.viewMode === 'pretty';
+    const remembered = this.largeJsonPrettySelections.get(
+      this.currentRequestId
+    );
+    if (selected === (remembered === timestamp)) return;
+    this.setLargeJsonPrettySelection(
+      this.currentRequestId,
+      selected ? timestamp : undefined
+    );
+    document.dispatchEvent(
+      new CustomEvent('response-large-json-pretty-selected', {
+        detail: {
+          tabId: this.currentRequestId,
+          responseTimestamp: timestamp,
+          selected,
+        },
+      })
+    );
   }
 
   /** Apply the current word-wrap / font-size preferences to the live view. */
   private applyViewPrefs(): void {
+    this.rawEditor?.setWordWrap(this.wordWrap);
+    this.rawEditor?.setFontSize(this.fontSize);
     this.monacoEditor?.setWordWrap(this.wordWrap);
     this.monacoEditor?.setFontSize(this.fontSize);
     this.monacoXmlEditor?.setWordWrap(this.wordWrap);
     this.monacoXmlEditor?.setFontSize(this.fontSize);
-    if (this.rawPreElement) {
-      this.rawPreElement.style.whiteSpace = this.wordWrap ? 'pre-wrap' : 'pre';
-      this.rawPreElement.style.fontSize = `${this.fontSize}px`;
-    }
   }
 
   /** Runs after any body (re)render to sync prefs, path tracking and state. */
@@ -1538,17 +1332,32 @@ export class ResponseViewer {
       return;
     }
 
-    const text = model.getValue();
-    const listener = editor.onDidChangeCursorPosition((e) => {
-      const offset = model.getOffsetAt(e.position);
-      this.emitJsonPath(jsonPathAtOffset(text, offset));
-    });
-    this.jsonPathDisposable = () => listener.dispose();
-
-    const pos = editor.getPosition();
-    this.emitJsonPath(
-      pos ? jsonPathAtOffset(text, model.getOffsetAt(pos)) : 'root'
+    const client = this.textClient;
+    let timer: ReturnType<typeof setTimeout>;
+    let revision = 0;
+    const update = (offset: number): void => {
+      clearTimeout(timer);
+      const cursorRevision = ++revision;
+      if (offset === 0) {
+        this.emitJsonPath('root');
+        return;
+      }
+      timer = setTimeout(async () => {
+        const path = await client?.run({ type: 'path', offset });
+        if (cursorRevision === revision && path !== undefined)
+          this.emitJsonPath(path);
+      }, 80);
+    };
+    const listener = editor.onDidChangeCursorPosition((e) =>
+      update(model.getOffsetAt(e.position))
     );
+    this.jsonPathDisposable = () => {
+      revision++;
+      clearTimeout(timer);
+      listener.dispose();
+    };
+    const pos = editor.getPosition();
+    update(pos ? model.getOffsetAt(pos) : 0);
   }
 
   private emitControlsState(): void {
@@ -1558,7 +1367,7 @@ export class ResponseViewer {
           hasBody: this.currentRawBody != null && this.currentFormatter != null,
           availableModes: this.getAvailableViewModes(),
           viewMode: this.viewMode,
-          editorApplicable: this.isEditorBody(),
+          editorApplicable: !!this.rawEditor || this.isEditorBody(),
           wordWrap: this.wordWrap,
           fontSize: this.fontSize,
           stats: this.getBodyStats(),
@@ -1592,8 +1401,7 @@ export class ResponseViewer {
     body: string,
     contentType: string
   ): void {
-    this.disposeMonaco();
-    this.parsedJsonData = null;
+    this.disposeEditors();
 
     container.innerHTML = '';
 
@@ -1631,8 +1439,7 @@ export class ResponseViewer {
   }
 
   private setupHtmlPreview(container: HTMLElement, body: string): void {
-    this.disposeMonaco();
-    this.parsedJsonData = null;
+    this.disposeEditors();
 
     container.innerHTML = '';
 
@@ -1640,14 +1447,16 @@ export class ResponseViewer {
     toolbar.style.cssText =
       'display:flex;gap:8px;padding:8px 12px;border-bottom:1px solid var(--border-color);background:var(--bg-secondary);';
 
-    let showingPreview = true;
+    let showingPreview = !this.largeBody;
 
     const previewBtn = document.createElement('button');
-    previewBtn.className = 'response-action-btn active';
+    previewBtn.className = 'response-action-btn';
+    previewBtn.classList.toggle('active', showingPreview);
     previewBtn.textContent = 'Preview';
 
     const sourceBtn = document.createElement('button');
     sourceBtn.className = 'response-action-btn';
+    sourceBtn.classList.toggle('active', !showingPreview);
     sourceBtn.textContent = 'Source';
 
     toolbar.appendChild(previewBtn);
@@ -1657,6 +1466,7 @@ export class ResponseViewer {
     contentArea.style.cssText = 'flex:1;min-height:0;overflow:auto;';
 
     const renderPreview = (): void => {
+      this.disposeEditors();
       contentArea.innerHTML = '';
       const iframe = document.createElement('iframe');
       iframe.setAttribute('sandbox', 'allow-same-origin');
@@ -1674,8 +1484,8 @@ export class ResponseViewer {
 
     const renderSource = (): void => {
       contentArea.innerHTML = '';
-      const pre = this.buildPlainTextElement(body);
-      contentArea.appendChild(pre);
+      if (this.largeBody) this.setupRawView(contentArea, body);
+      else contentArea.appendChild(this.buildPlainTextElement(body));
     };
 
     previewBtn.addEventListener('click', () => {
@@ -1684,6 +1494,8 @@ export class ResponseViewer {
       previewBtn.classList.add('active');
       sourceBtn.classList.remove('active');
       renderPreview();
+      this.emitModeChanged();
+      this.emitControlsState();
     });
 
     sourceBtn.addEventListener('click', () => {
@@ -1692,6 +1504,8 @@ export class ResponseViewer {
       sourceBtn.classList.add('active');
       previewBtn.classList.remove('active');
       renderSource();
+      this.emitModeChanged();
+      this.emitControlsState();
     });
 
     const wrapper = document.createElement('div');
@@ -1701,18 +1515,33 @@ export class ResponseViewer {
     wrapper.appendChild(contentArea);
 
     container.appendChild(wrapper);
-    renderPreview();
+    contentArea.style.display = 'flex';
+    contentArea.style.flexDirection = 'column';
+    if (showingPreview) renderPreview();
+    else renderSource();
   }
 
   public destroy(): void {
-    this.disposeMonaco();
+    document.removeEventListener(
+      BODY_FONT_SIZE_CHANGED_EVENT,
+      this.onFontSizeChanged
+    );
+    this.closeFullscreen?.();
+    this.textClient?.dispose();
+    this.textClient = null;
+    this.formattedJson = null;
+    this.formattedXml = null;
+    this.currentRawBody = null;
+    this.disposeEditors();
     this.currentFormatter = null;
-    this.parsedJsonData = null;
     this.detectedJsonBody = false;
     this.currentSoapFault = false;
   }
 
-  private disposeMonaco(): void {
+  private disposeEditors(): void {
+    this.clearJsonPathTracking();
+    this.rawEditor?.dispose();
+    this.rawEditor = null;
     if (this.monacoEditor) {
       this.monacoEditor.dispose();
       this.monacoEditor = null;

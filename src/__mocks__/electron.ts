@@ -69,6 +69,10 @@ export const net = {
   fetch: vi.fn(),
 };
 
+export const session = {
+  defaultSession: { resolveProxy: vi.fn().mockResolvedValue('DIRECT') },
+};
+
 export const autoUpdater = {
   on: vi.fn(),
   checkForUpdates: vi.fn(),

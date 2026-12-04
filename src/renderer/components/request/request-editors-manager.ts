@@ -39,6 +39,7 @@ export class RequestEditorsManager {
   private uiHelpers!: UIHelpers;
   private soapCertsManager!: SoapCertsManager;
   private isContentTypeSyncEnabled = true;
+  private lastSyncedContentType?: string;
 
   constructor(onRequestUpdate: (updates: Partial<ApiRequest>) => void) {
     this.onRequestUpdate = onRequestUpdate;
@@ -275,20 +276,15 @@ export class RequestEditorsManager {
     // Initialize the enhanced body editor (keeping existing implementation)
     this.bodyEditor = new RequestBodyEditor(bodySection, {
       onBodyChange: (body) => {
-        if (this.isContentTypeSyncEnabled) {
-          this.syncContentTypeHeader(body.contentType);
-        }
+        this.syncContentTypeHeader(body.contentType);
         this.onRequestUpdate({ body });
       },
-      onContentTypeChange: (contentType) => {
-        if (this.isContentTypeSyncEnabled) {
-          this.syncContentTypeHeader(contentType || undefined);
-        }
-      },
+      onContentTypeChange: (contentType) =>
+        this.syncContentTypeHeader(contentType),
       onStatusUpdate: (type, message) => {
-        if (type === 'error') {
-          console.error('Body editor error:', message);
-        }
+        document.dispatchEvent(
+          new CustomEvent('show-toast', { detail: { type, message } })
+        );
       },
     });
   }
@@ -386,6 +382,7 @@ export class RequestEditorsManager {
   }
 
   loadHeaders(headers: Record<string, string>): void {
+    this.lastSyncedContentType = undefined;
     this.headersManager.loadHeaders(headers);
   }
 
@@ -438,6 +435,7 @@ export class RequestEditorsManager {
   }
 
   clearEditors(): void {
+    this.lastSyncedContentType = undefined;
     if (this.bodyEditor) {
       // Suppress all onBodyChange / onContentTypeChange callbacks while clearing
       // so that stale content from the previous request is never written to the
@@ -563,6 +561,10 @@ export class RequestEditorsManager {
     this.bodyEditor?.focusEditor();
   }
 
+  formatBody(): void {
+    void this.bodyEditor?.formatBody();
+  }
+
   upsertHeader(key: string, value: string): void {
     this.headersManager.updateHeader(key, value);
   }
@@ -572,8 +574,10 @@ export class RequestEditorsManager {
   }
 
   private syncContentTypeHeader(contentType?: string | null): void {
-    if (!this.headersManager) return;
-
+    const value = contentType || '';
+    if (!this.isContentTypeSyncEnabled || this.lastSyncedContentType === value)
+      return;
+    this.lastSyncedContentType = value;
     this.headersManager.syncDefaultHeader('Content-Type', contentType);
   }
 }

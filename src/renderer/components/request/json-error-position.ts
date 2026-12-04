@@ -3,7 +3,7 @@
  *
  * V8 words this differently across versions ("at position 12",
  * "at position 12 (line 2 column 3)"), and some messages carry no offset at
- * all, so callers must handle `null` by falling back to a whole-document mark.
+ * all, so callers must handle `null` when the parser cannot localize the error.
  */
 export function parseJsonErrorOffset(errorMessage: string): number | null {
   const match = /position (\d+)/.exec(errorMessage);
@@ -27,4 +27,12 @@ export function validateJsonText(text: string): JsonValidationResult {
   } catch (err) {
     return { valid: false, error: (err as Error).message };
   }
+}
+
+export interface BodyValidationResult extends JsonValidationResult {
+  empty: boolean;
+}
+
+export function validateBody(text: string): BodyValidationResult {
+  return { ...validateJsonText(text), empty: !text.trim() };
 }

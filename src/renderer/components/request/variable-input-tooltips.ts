@@ -4,7 +4,7 @@
  */
 
 import { Environment } from '../../../shared/types';
-import { detectVariables, resolveVariable } from './variable-detection';
+import { resolveVariable } from './variable-detection';
 import {
   createVariableTooltip,
   removeGlobalTooltip,
@@ -16,11 +16,12 @@ import {
  * Adds hover tooltips to an input field for variables
  */
 export function addVariableTooltips(
-  inputElement: HTMLInputElement,
+  inputElement: HTMLInputElement | HTMLTextAreaElement,
   activeEnvironment: Environment | undefined,
   globals: { variables: Record<string, string> },
   folderVars?: Record<string, string>
 ): void {
+  const target: HTMLElement = inputElement;
   type TooltipHandlers = {
     mouseenter: () => void;
     mousemove: (e: MouseEvent) => void;
@@ -33,29 +34,28 @@ export function addVariableTooltips(
     | TooltipHandlers
     | undefined;
   if (existingHandlers) {
-    inputElement.removeEventListener('mouseenter', existingHandlers.mouseenter);
-    inputElement.removeEventListener('mousemove', existingHandlers.mousemove);
-    inputElement.removeEventListener('mouseleave', existingHandlers.mouseleave);
-    inputElement.removeEventListener('blur', existingHandlers.blur);
+    target.removeEventListener('mouseenter', existingHandlers.mouseenter);
+    target.removeEventListener('mousemove', existingHandlers.mousemove);
+    target.removeEventListener('mouseleave', existingHandlers.mouseleave);
+    target.removeEventListener('blur', existingHandlers.blur);
   }
 
   let isMouseOver = false;
 
   const showTooltip = (e: MouseEvent) => {
     const text = inputElement.value;
-    const variables = detectVariables(text);
-
-    if (variables.length === 0) {
+    const variable = /\{\{([^{}]+)\}\}/.exec(text);
+    if (!variable) {
       removeGlobalTooltip();
       return;
     }
 
     // Show tooltip for first variable when mouse is over the input
-    const hoveredVariable = variables[0];
+    const name = variable[1].trim();
 
     // Resolve the variable
     const { value, source } = resolveVariable(
-      hoveredVariable.name,
+      name,
       activeEnvironment,
       globals,
       folderVars
@@ -72,12 +72,7 @@ export function addVariableTooltips(
     };
 
     // Create and position new tooltip
-    const tooltip = createVariableTooltip(
-      hoveredVariable.name,
-      value,
-      source,
-      handleCopy
-    );
+    const tooltip = createVariableTooltip(name, value, source, handleCopy);
     setGlobalTooltip(tooltip);
     document.body.appendChild(tooltip);
 
@@ -143,10 +138,10 @@ export function addVariableTooltips(
     hideTooltip();
   };
 
-  inputElement.addEventListener('mouseenter', handleMouseEnter);
-  inputElement.addEventListener('mousemove', handleMouseMove);
-  inputElement.addEventListener('mouseleave', handleMouseLeave);
-  inputElement.addEventListener('blur', handleBlur);
+  target.addEventListener('mouseenter', handleMouseEnter);
+  target.addEventListener('mousemove', handleMouseMove);
+  target.addEventListener('mouseleave', handleMouseLeave);
+  target.addEventListener('blur', handleBlur);
 
   // Store handlers for cleanup on reinitialization
   (inputElement as any).__variableTooltipHandlers = {

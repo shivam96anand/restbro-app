@@ -89,6 +89,7 @@ import { requestManager } from '../request-manager';
 import { ApiRequest, AppState } from '../../../shared/types';
 import * as http from 'http';
 import * as https from 'https';
+import { EventEmitter } from 'events';
 import { PassThrough } from 'stream';
 
 function createRequest(overrides: Partial<ApiRequest> = {}): ApiRequest {
@@ -468,6 +469,35 @@ describe('request-manager.ts', () => {
   });
 
   describe('cancellation', () => {
+    it('does not start the other localhost attempt after cancellation', async () => {
+      const url = 'http://localhost:8080';
+      vi.mocked(RequestBuilder.buildUrlWithParams).mockReturnValue(url);
+      const req = Object.assign(new EventEmitter(), {
+        end: vi.fn(),
+        destroy: vi.fn(),
+        setTimeout: vi.fn(),
+      });
+      vi.mocked(http.request).mockReturnValue(
+        req as unknown as http.ClientRequest
+      );
+
+      const pending = requestManager.sendRequest(createRequest({ url }));
+      await vi.waitFor(() => expect(req.end).toHaveBeenCalled());
+      expect(requestManager.cancelRequest('req-1')).toBe(true);
+      req.emit(
+        'error',
+        Object.assign(new Error('refused'), {
+          syscall: 'connect',
+          code: 'ECONNREFUSED',
+          address: '::1',
+          port: 8080,
+        })
+      );
+
+      await expect(pending).rejects.toThrow(/cancel/i);
+      expect(http.request).toHaveBeenCalledTimes(1);
+    });
+
     it('cancels an in-flight request and returns true', async () => {
       // Set up https.request to capture the request but not respond immediately
       let capturedReq: any;

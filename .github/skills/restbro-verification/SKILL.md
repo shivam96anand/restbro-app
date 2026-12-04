@@ -60,7 +60,7 @@ methods). Regression tests should encode the bug, not the implementation.
 Thresholds are 80% statements/branches/functions/lines over an **explicit
 include list** in [vitest.config.ts](../../../vitest.config.ts). New
 pure-logic renderer files under `components/` are not covered automatically —
-add the path to `coverage.include` when you add a testable module.
+add the path to `coverage.include` when you add a testable module. The response viewer’s raw-text layout, viewport coloring, and text-processing helpers are included.
 
 ## 3. Live UI verification (CDP harness)
 

@@ -287,9 +287,6 @@ export class PaneController {
     }
     this.isApplyingState = true;
     this.editor.setValue(content);
-    // Tokenize the initial viewport synchronously so switching to a large JSON
-    // tab paints the visible lines immediately (no white-then-colored lag).
-    forceInitialViewportTokenization(this.editor);
     const desired = monacoLanguageFor(tab?.language, content);
     if (this.editor.getModel()?.getLanguageId() !== desired) {
       setEditorLanguage(this.editor, desired);
@@ -310,6 +307,7 @@ export class PaneController {
     } else {
       this.cursor = { lineNumber: 1, column: 1, selectionLength: 0 };
     }
+    forceInitialViewportTokenization(this.editor);
     this.isApplyingState = false;
     if (this.focused) this.editor.focus();
   }

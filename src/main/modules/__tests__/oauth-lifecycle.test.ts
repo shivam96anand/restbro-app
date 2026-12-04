@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('electron', async () => import('../../../__mocks__/electron'));
+vi.mock('../oauth-client-credentials-http', async () => ({
+  fetchClientCredentials: (await import('electron')).net.fetch,
+}));
 import { BrowserWindow, net } from 'electron';
 import { OAuthManager } from '../oauth';
 import { OAuthConfig } from '../../../shared/types';
@@ -133,21 +136,45 @@ describe('OAuth exchange lifecycle', () => {
     );
   });
 
-  it.each(['headers', 'body'] as const)(
-    'uses the selected credential method when refreshing: %s',
+  it.each(['headers', 'basic', 'body'] as const)(
+    'sends punctuation using the selected credential method for new and refreshed tokens: %s',
     async (credentials) => {
       vi.mocked(net.fetch).mockResolvedValue(response(token));
-      await manager.refreshToken({
+      const clientId = 'example+client';
+      const clientSecret = 'test[]^#*:%+&=';
+      const cfg = {
         ...config,
+        clientId,
+        clientSecret,
         credentials,
         refreshToken: 'old-refresh',
-      });
-      const request = vi.mocked(net.fetch).mock.calls[0][1]!;
-      const headers = request.headers as Record<string, string>;
-      const body = new URLSearchParams(String(request.body));
-      expect(body.get('grant_type')).toBe('refresh_token');
-      expect(Boolean(headers.Authorization)).toBe(credentials === 'headers');
-      expect(body.has('client_secret')).toBe(credentials === 'body');
+      };
+      expect((await manager.startFlow(cfg)).success).toBe(true);
+      expect((await manager.refreshToken(cfg)).success).toBe(true);
+      for (const [index, [, request]] of vi
+        .mocked(net.fetch)
+        .mock.calls.entries()) {
+        const headers = request!.headers as Record<string, string>;
+        const body = new URLSearchParams(String(request!.body));
+        expect(body.get('grant_type')).toBe(
+          index ? 'refresh_token' : 'client_credentials'
+        );
+        if (credentials === 'body') {
+          expect(headers.Authorization).toBeUndefined();
+          expect(body.get('client_id')).toBe(clientId);
+          expect(body.get('client_secret')).toBe(clientSecret);
+        } else {
+          expect(body.has('client_id')).toBe(false);
+          expect(body.has('client_secret')).toBe(false);
+          const pair =
+            credentials === 'basic'
+              ? `${clientId}:${clientSecret}`
+              : 'example%2Bclient:test%5B%5D%5E%23*%3A%25%2B%26%3D';
+          expect(headers.Authorization).toBe(
+            `Basic ${Buffer.from(pair).toString('base64')}`
+          );
+        }
+      }
     }
   );
 
@@ -161,19 +188,38 @@ describe('OAuth exchange lifecycle', () => {
     expect(net.fetch).not.toHaveBeenCalled();
   });
 
-  it('redacts secrets echoed by the token endpoint', async () => {
-    vi.mocked(net.fetch).mockResolvedValue({
-      ok: false,
-      status: 400,
-      statusText: 'Bad Request',
-      text: async () =>
-        '{"error":"invalid_client","client_secret":"dummy-secret","access_token":"server-token"}',
-    } as Response);
-    const result = await manager.startFlow(config);
-    expect(result.error).toContain('invalid_client');
-    expect(result.error).not.toContain('dummy-secret');
-    expect(result.error).not.toContain('server-token');
-  });
+  it.each(['basic', 'headers'] as const)(
+    'redacts secrets and %s credentials echoed by the token endpoint',
+    async (credentials) => {
+      const clientSecret = 'dummy[]^#*';
+      const pair =
+        credentials === 'basic'
+          ? 'client:dummy[]^#*'
+          : 'client:dummy%5B%5D%5E%23*';
+      const echo = Buffer.from(pair).toString('base64');
+      vi.mocked(net.fetch).mockResolvedValue({
+        ok: false,
+        status: 400,
+        statusText: 'Bad Request',
+        text: async () =>
+          JSON.stringify({
+            error: 'invalid_client',
+            client_secret: clientSecret,
+            access_token: 'server-token',
+            message: `Received Basic ${echo}`,
+          }),
+      } as Response);
+      const result = await manager.startFlow({
+        ...config,
+        clientSecret,
+        credentials,
+      });
+      expect(result.error).toContain('invalid_client');
+      expect(result.error).not.toContain(clientSecret);
+      expect(result.error).not.toContain(echo);
+      expect(result.error).not.toContain('server-token');
+    }
+  );
 
   it('handles authorization redirects exactly once and cleans up after success', async () => {
     vi.mocked(net.fetch).mockResolvedValue(response(token));

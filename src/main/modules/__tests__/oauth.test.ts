@@ -1,6 +1,11 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 vi.mock('electron', async () => import('../../../__mocks__/electron'));
+// Exercise grant construction and parsing separately from the Chromium
+// transport tests in oauth-client-credentials-http.test.ts.
+vi.mock('../oauth-client-credentials-http', async () => ({
+  fetchClientCredentials: (await import('electron')).net.fetch,
+}));
 
 import { net } from 'electron';
 import { oauthManager as oauthManagerSingleton } from '../oauth';

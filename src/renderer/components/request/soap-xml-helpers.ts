@@ -89,54 +89,52 @@ export function parseXml(xml: string): ParsedXml {
   }
 }
 
-export function prettyPrintXml(documentNode: Document): string {
-  const serializeNode = (node: Node, depth: number): string => {
-    const indent = '  '.repeat(depth);
-
-    if (node.nodeType === Node.TEXT_NODE) {
-      const text = (node.nodeValue || '').trim();
-      return text ? `${indent}${text}\n` : '';
+export function prettyPrintXml(documentNode: Document, source: string): string {
+  // A browser's XMLSerializer omits internal DTD subsets. Keep the original
+  // source when present rather than dropping entity or attribute definitions.
+  if (documentNode.doctype) return source;
+  const formatted = documentNode.cloneNode(true) as Document;
+  const serializer = new XMLSerializer();
+  function indentElement(element: Element, depth: number): void {
+    const children = Array.from(element.childNodes);
+    // Whitespace inside mixed content, CDATA and xml:space="preserve" can be
+    // meaningful to the API. Never insert indentation into these subtrees.
+    if (
+      !children.length ||
+      element.getAttribute('xml:space') === 'preserve' ||
+      children.some(
+        (child) =>
+          child.nodeType === Node.CDATA_SECTION_NODE ||
+          (child.nodeType === Node.TEXT_NODE &&
+            /[^\t\r\n ]/.test(child.textContent || ''))
+      )
+    )
+      return;
+    // Preserve text-only elements verbatim, including significant whitespace.
+    if (children.every((child) => child.nodeType === Node.TEXT_NODE)) return;
+    for (const child of children) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        element.removeChild(child);
+        continue;
+      }
+      element.insertBefore(
+        formatted.createTextNode('\n' + '  '.repeat(depth + 1)),
+        child
+      );
+      if (child.nodeType === Node.ELEMENT_NODE)
+        indentElement(child as Element, depth + 1);
     }
+    element.appendChild(formatted.createTextNode('\n' + '  '.repeat(depth)));
+  }
 
-    if (node.nodeType !== Node.ELEMENT_NODE) {
-      return '';
-    }
-
-    const el = node as Element;
-    const attrs = Array.from(el.attributes)
-      .map((attr) => `${attr.name}="${attr.value}"`)
-      .join(' ');
-    const openTag = attrs ? `<${el.tagName} ${attrs}>` : `<${el.tagName}>`;
-
-    const childNodes = Array.from(el.childNodes).filter(
-      (child) =>
-        child.nodeType === Node.ELEMENT_NODE ||
-        (child.nodeType === Node.TEXT_NODE && (child.nodeValue || '').trim())
-    );
-
-    if (childNodes.length === 0) {
-      return `${indent}${openTag.replace('>', '/>')}\n`;
-    }
-
-    const hasOnlyText = childNodes.every(
-      (child) => child.nodeType === Node.TEXT_NODE
-    );
-    if (hasOnlyText) {
-      const textContent = childNodes
-        .map((child) => (child.nodeValue || '').trim())
-        .join('');
-      return `${indent}${openTag}${textContent}</${el.tagName}>\n`;
-    }
-
-    let content = `${indent}${openTag}\n`;
-    childNodes.forEach((child) => {
-      content += serializeNode(child, depth + 1);
-    });
-    content += `${indent}</${el.tagName}>\n`;
-    return content;
-  };
-
-  const declaration = '<?xml version="1.0" encoding="UTF-8"?>\n';
-  const root = documentNode.documentElement;
-  return `${declaration}${serializeNode(root, 0).trimEnd()}`;
+  indentElement(formatted.documentElement, 0);
+  const declaration = source.match(/^\s*(<\?xml\s[\s\S]*?\?>)/)?.[1];
+  return [
+    declaration,
+    ...Array.from(formatted.childNodes, (child) =>
+      serializer.serializeToString(child)
+    ),
+  ]
+    .filter(Boolean)
+    .join('\n');
 }

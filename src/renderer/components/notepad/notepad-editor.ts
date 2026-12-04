@@ -9,7 +9,7 @@ import 'monaco-editor/esm/vs/basic-languages/typescript/typescript.contribution'
 import 'monaco-editor/esm/vs/basic-languages/css/css.contribution';
 import 'monaco-editor/esm/vs/basic-languages/html/html.contribution';
 import { forceInitialViewportTokenization } from '../request/monaco-tokenization';
-import { xmlTokenRules } from '../../utils/monaco-xml-tokens';
+import { getRestbroMonacoTheme } from '../../utils/monaco-restbro-theme';
 
 export interface NotepadEditorOptions {
   fontSize: number;
@@ -26,77 +26,15 @@ export interface NotepadEditorCallbacks {
   ) => void;
 }
 
-function getCssHexVariable(name: string): string {
-  const color = getComputedStyle(document.documentElement)
-    .getPropertyValue(name)
-    .trim();
-  return color.replace('#', '');
-}
-
-export function updateMonacoTheme(): void {
-  const themeColor = getCssHexVariable('--primary-color');
-  const valueColor = getCssHexVariable('--text-primary') || 'ffffff';
-  const editorBackground = getCssHexVariable('--bg-primary') || '1a1a1a';
-  const lineNumberColor = getCssHexVariable('--json-line-number') || '6e6e6e';
-
-  monaco.editor.defineTheme('restbro-notepad', {
-    base: 'vs-dark',
-    inherit: true,
-    rules: [
-      { token: '', foreground: valueColor },
-      { token: 'string.key.json', foreground: themeColor, fontStyle: 'bold' },
-      { token: 'string.value.json', foreground: valueColor },
-      { token: 'string.json', foreground: valueColor },
-      { token: 'number.json', foreground: valueColor },
-      { token: 'keyword.json', foreground: valueColor },
-      // Clean/classic look: punctuation (braces, brackets, colons, commas)
-      // renders in the neutral value color — no primary tint, no bold. Combined
-      // with bracketPairColorization disabled this removes the "rainbow braces".
-      { token: 'delimiter.bracket.json', foreground: valueColor },
-      { token: 'delimiter.array.json', foreground: valueColor },
-      { token: 'delimiter.colon.json', foreground: valueColor },
-      { token: 'delimiter.comma.json', foreground: valueColor },
-      // XML/HTML — same palette as the request/response editor so a SOAP body
-      // looks identical in both places. Other languages keep Monaco's defaults.
-      ...xmlTokenRules(themeColor, valueColor),
-    ],
-    colors: {
-      'editor.background': `#${editorBackground}`,
-      'editor.foreground': '#ffffff',
-      'editorLineNumber.foreground': `#${lineNumberColor}`,
-      'editor.selectionBackground': '#404040',
-      'editor.lineHighlightBackground': '#2d2d2d',
-      // Keep bracket-pair highlight uniform (neutral) as a safety net in case
-      // colorization is ever re-enabled — prevents rainbow braces.
-      'editorBracketHighlight.foreground1': `#${valueColor}`,
-      'editorBracketHighlight.foreground2': `#${valueColor}`,
-      'editorBracketHighlight.foreground3': `#${valueColor}`,
-      'editorBracketHighlight.foreground4': `#${valueColor}`,
-      'editorBracketHighlight.foreground5': `#${valueColor}`,
-      'editorBracketHighlight.foreground6': `#${valueColor}`,
-      'editorBracketHighlight.unexpectedBracket.foreground': `#${valueColor}`,
-      // Theme-aware scrollbar sliders — matches the app-wide native scrollbars
-      // defined in `_scrollbars.scss`.
-      'scrollbarSlider.background': '#ffffff26',
-      'scrollbarSlider.hoverBackground': `#${themeColor}66`,
-      'scrollbarSlider.activeBackground': `#${themeColor}99`,
-    },
-  });
-
-  monaco.editor.setTheme('restbro-notepad');
-}
-
 export function createNotepadEditor(
   container: HTMLElement,
   options: NotepadEditorOptions,
   callbacks: NotepadEditorCallbacks
 ): monaco.editor.IStandaloneCodeEditor {
-  updateMonacoTheme();
-
   const editor = monaco.editor.create(container, {
     value: '',
     language: 'plaintext',
-    theme: 'restbro-notepad',
+    theme: getRestbroMonacoTheme(),
     automaticLayout: true,
     minimap: { enabled: false },
     scrollBeyondLastLine: false,
@@ -156,16 +94,6 @@ export function createNotepadEditor(
       selectionLength
     );
   });
-
-  // Theme changes from the rest of the app.
-  const onThemeChange = () => {
-    updateMonacoTheme();
-    editor.updateOptions({ bracketPairColorization: { enabled: false } });
-  };
-  document.addEventListener('theme-changed', onThemeChange);
-  editor.onDidDispose(() =>
-    document.removeEventListener('theme-changed', onThemeChange)
-  );
 
   return editor;
 }

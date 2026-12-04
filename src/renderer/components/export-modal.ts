@@ -13,6 +13,7 @@
 type ExportFormat = 'pretty' | 'minified';
 
 interface ExportOptions {
+  serialize?: (format: ExportFormat) => Promise<string | null>;
   /** Base filename without extension. Defaults to "json-export-<ts>". */
   defaultFileName?: string;
   /** Title shown in the modal header. */
@@ -95,7 +96,11 @@ export function showJsonExportModal(
 
   document.body.appendChild(overlay);
 
+  let closed = false;
+  let exporting = false;
   const dispose = (): void => {
+    if (closed) return;
+    closed = true;
     document.removeEventListener('keydown', onKey);
     overlay.classList.add('export-modal-overlay--leaving');
     overlay.addEventListener('animationend', () => overlay.remove(), {
@@ -120,10 +125,25 @@ export function showJsonExportModal(
   overlay
     .querySelectorAll<HTMLButtonElement>('.export-modal__option')
     .forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
+        if (closed || exporting) return;
+        exporting = true;
         const action = btn.dataset.action as 'copy' | 'download';
         const format = (btn.dataset.format as ExportFormat) || 'pretty';
-        const text = serialize(jsonData, format);
+        let text: string | null;
+        try {
+          text = options.serialize
+            ? await options.serialize(format)
+            : serialize(jsonData, format);
+        } catch {
+          text = null;
+        }
+        exporting = false;
+        if (closed) return;
+        if (text == null) {
+          toast('Could not export this response as JSON', 'error');
+          return;
+        }
 
         if (action === 'copy') {
           void navigator.clipboard

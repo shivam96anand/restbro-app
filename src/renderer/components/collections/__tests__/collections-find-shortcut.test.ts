@@ -105,6 +105,14 @@ describe('collections Cmd/Ctrl+F routing', () => {
     expect(document.activeElement?.id).not.toBe('collections-search');
   });
 
+  it('routes Find to a virtualized raw response', () => {
+    document.getElementById('response-body')!.innerHTML =
+      '<div class="raw-response-editor"></div>';
+    click('#response-body');
+    pressFind();
+    expect(responseSearchTriggered).toBe(true);
+  });
+
   it('focuses the collections search when there is no response on screen', () => {
     document.getElementById('response-body')!.innerHTML = '';
     click('#response-body');

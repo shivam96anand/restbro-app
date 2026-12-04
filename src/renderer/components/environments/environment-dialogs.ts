@@ -70,7 +70,10 @@ export class EnvironmentDialogs {
           })),
         ],
         workingActiveId: activeEnvironmentId,
-        selectedEnvId: environments[0]?.id || null,
+        selectedEnvId:
+          environments.find((env) => env.id === activeEnvironmentId)?.id ??
+          environments[0]?.id ??
+          null,
         workingGlobals: {
           variables: { ...loadedGlobals.variables },
           variableDescriptions: {
@@ -117,36 +120,46 @@ export class EnvironmentDialogs {
         resolve(pending ? snapshot() : null);
       };
 
+      const setActive = (env: Environment) => {
+        state.workingActiveId = env.id;
+        renderBody();
+        scheduleAutoSave();
+      };
+
+      const duplicateEnv = (env: Environment) => {
+        const copy: Environment = {
+          id: crypto.randomUUID(),
+          name: `${env.name} Copy`,
+          variables: { ...env.variables },
+          variableDescriptions: { ...env.variableDescriptions },
+          variableSecrets: { ...env.variableSecrets },
+        };
+        state.workingEnvs.push(copy);
+        state.selectedEnvId = copy.id;
+        renderBody();
+        scheduleAutoSave();
+      };
+
+      const deleteEnv = (env: Environment) => {
+        if (!confirm(`Delete environment "${env.name}"?`)) return;
+        state.workingEnvs = state.workingEnvs.filter(
+          (item) => item.id !== env.id
+        );
+        if (state.workingActiveId === env.id) {
+          state.workingActiveId = undefined;
+        }
+        state.selectedEnvId = state.workingEnvs[0]?.id ?? null;
+        renderBody();
+        void onEnvironmentsDeleted?.([env.id]);
+      };
+
       // Render function
       const renderBody = () => {
         body.innerHTML = '';
 
-        // Delete handler for the selected environment. It is rendered in the
-        // tabs row before Close, and only when an environment is selected.
-        const selectedForDelete = state.workingEnvs.find(
-          (e) => e.id === state.selectedEnvId
+        const selectedEnv = state.workingEnvs.find(
+          (env) => env.id === state.selectedEnvId
         );
-        const onDeleteEnv =
-          state.activeTab === 'environments' && selectedForDelete
-            ? () => {
-                const confirmed = confirm(
-                  `Delete environment "${selectedForDelete.name}"?`
-                );
-                if (!confirmed) return;
-                const deletedId = selectedForDelete.id;
-                state.workingEnvs = state.workingEnvs.filter(
-                  (e) => e.id !== deletedId
-                );
-                if (state.workingActiveId === deletedId) {
-                  state.workingActiveId = undefined;
-                }
-                state.selectedEnvId = state.workingEnvs[0]?.id || null;
-                renderBody();
-                void onEnvironmentsDeleted?.([deletedId]);
-              }
-            : undefined;
-
-        // Tabs row (pills on the left, Delete/Close on the right)
         const tabsRow = EnvironmentDialogUI.createTabsRow(
           state.activeTab,
           (tab: DialogTab) => {
@@ -154,7 +167,16 @@ export class EnvironmentDialogs {
             renderBody();
           },
           handleClose,
-          onDeleteEnv
+          selectedEnv && state.activeTab === 'environments'
+            ? {
+                setActive:
+                  state.workingActiveId === selectedEnv.id
+                    ? undefined
+                    : () => setActive(selectedEnv),
+                duplicate: () => duplicateEnv(selectedEnv),
+                delete: () => deleteEnv(selectedEnv),
+              }
+            : undefined
         );
         body.appendChild(tabsRow);
 
@@ -180,40 +202,11 @@ export class EnvironmentDialogs {
             state.selectedEnvId = envId;
             renderBody();
           },
-          (envId) => {
-            state.workingActiveId = envId;
-            renderBody();
-            scheduleAutoSave();
-          },
           (newName) => {
-            const selectedEnv = state.workingEnvs.find(
-              (e) => e.id === state.selectedEnvId
-            );
             if (selectedEnv) {
               selectedEnv.name = newName;
               scheduleAutoSave();
             }
-          },
-          (envId) => {
-            const envToDuplicate = state.workingEnvs.find(
-              (e) => e.id === envId
-            );
-            if (!envToDuplicate) return;
-            const duplicated: Environment = {
-              id: crypto.randomUUID(),
-              name: `${envToDuplicate.name} Copy`,
-              variables: { ...envToDuplicate.variables },
-              variableDescriptions: {
-                ...(envToDuplicate.variableDescriptions || {}),
-              },
-              variableSecrets: {
-                ...(envToDuplicate.variableSecrets || {}),
-              },
-            };
-            state.workingEnvs.push(duplicated);
-            state.selectedEnvId = duplicated.id;
-            renderBody();
-            scheduleAutoSave();
           },
           scheduleAutoSave
         );

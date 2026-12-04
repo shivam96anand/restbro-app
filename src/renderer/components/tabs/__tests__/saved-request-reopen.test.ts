@@ -12,6 +12,7 @@ describe('reopening saved requests', () => {
   let history: HistoryManager;
   let collections: CollectionsCore;
   let cleanups: Array<() => void>;
+  let saveState: ReturnType<typeof vi.fn<[], Promise<void>>>;
   const oldUrl = 'https://example.invalid/v1/orders';
   const newUrl = 'https://example.invalid/v2/orders';
   const request: ApiRequest = {
@@ -40,6 +41,8 @@ describe('reopening saved requests', () => {
     });
 
   beforeEach(() => {
+    vi.useFakeTimers();
+    saveState = vi.fn<[], Promise<void>>().mockResolvedValue(undefined);
     cleanups = [];
     for (const target of [document, window]) {
       const add = target.addEventListener.bind(target);
@@ -77,7 +80,8 @@ describe('reopening saved requests', () => {
       vi.fn(),
       vi.fn(),
       tabs.updateTabByRequestId.bind(tabs),
-      tabs.clearResponseForRequest.bind(tabs)
+      tabs.clearResponseForRequest.bind(tabs),
+      tabs.receiveResponse.bind(tabs)
     );
     tabEvents.setupEventListeners();
     setupEventListeners({
@@ -86,13 +90,56 @@ describe('reopening saved requests', () => {
       historyManager: history,
       environmentManager: {} as never,
       askAiTab: {} as never,
-      saveState: async () => {},
+      saveState,
     });
   });
 
   afterEach(() => {
     cleanups.forEach((cleanup) => cleanup());
+    vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it.each(['idle', 'close', 'leave editor'])(
+    'keeps each edit available immediately and persists the final body once on %s',
+    (action) => {
+      openSaved();
+      saveState.mockClear();
+      for (const content of ['a', 'ab', 'abc']) {
+        emit('request-updated', {
+          request: { ...request, body: { type: 'raw', content } },
+          requestMode: 'rest',
+        });
+        expect(tabs.getActiveTab()?.request.body?.content).toBe(content);
+        expect(saved().body?.content).toBe(content);
+        vi.advanceTimersByTime(50);
+      }
+      expect(saveState).not.toHaveBeenCalled();
+      if (action === 'close') window.dispatchEvent(new Event('beforeunload'));
+      if (action === 'leave editor') {
+        document.body.innerHTML =
+          '<div id="request-body-editor-host"><textarea></textarea></div>';
+        document
+          .querySelector('textarea')!
+          .dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+      }
+      if (action === 'idle') vi.runAllTimers();
+      expect(saveState).toHaveBeenCalledTimes(1);
+      vi.runAllTimers();
+      expect(saveState).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('saves the complete tab response and history together after delivery', () => {
+    openSaved();
+    saveState.mockClear();
+    const large = { ...response, body: 'x'.repeat(3 * 1024 * 1024) };
+    emit('response-received', { request, response: large });
+    expect(tabs.getActiveTab()?.response?.body).toBe(large.body);
+    expect(history.getHistory()[0].response.body).toBe(large.body);
+    expect(saveState).not.toHaveBeenCalled();
+    vi.runAllTimers();
+    expect(saveState).toHaveBeenCalledTimes(1);
   });
 
   it.each([200, 400])(

@@ -4,6 +4,12 @@
  */
 import { iconHtml } from '../../utils/icons';
 
+export const clientAuthenticationOptions = `
+  <option value="basic">Basic Auth header (Postman)</option>
+  <option value="body">Send client credentials in body</option>
+  <option value="headers">Basic Auth header (RFC 6749, percent-encoded)</option>
+`;
+
 export class OAuth2UIRenderer {
   /**
    * Renders the complete OAuth 2.0 configuration UI
@@ -41,6 +47,12 @@ export class OAuth2UIRenderer {
               </button>
             </div>
           </div>
+          <div class="oauth-field">
+            <label for="oauth-client-authentication">Client Authentication</label>
+            <select id="oauth-client-authentication" data-field="credentials">
+              ${clientAuthenticationOptions}
+            </select>
+          </div>
         </div>
 
         <!-- Authorization Code specific fields -->
@@ -77,13 +89,6 @@ export class OAuth2UIRenderer {
             <div class="oauth-field">
               <label>Header Prefix:</label>
               <input type="text" data-field="headerPrefix" placeholder="Bearer" value="Bearer">
-            </div>
-            <div class="oauth-field">
-              <label>Send Credentials:</label>
-              <select data-field="credentials" class="oauth-credentials-method">
-                <option value="headers">As Headers (Recommended)</option>
-                <option value="body">In Request Body</option>
-              </select>
             </div>
           </div>
         </div>
@@ -250,7 +255,11 @@ export class OAuth2UIRenderer {
   loadConfigToDOM(config: Record<string, string>): void {
     const authConfig = document.getElementById('auth-config');
     if (authConfig) {
-      Object.entries(config).forEach(([field, value]) => {
+      // Saved requests predating this control used form-encoded Basic auth.
+      const credentials =
+        config.credentials ||
+        (Object.keys(config).length ? 'headers' : 'basic');
+      Object.entries({ ...config, credentials }).forEach(([field, value]) => {
         const input = authConfig.querySelector(
           `[data-field="${field}"]`
         ) as HTMLInputElement;

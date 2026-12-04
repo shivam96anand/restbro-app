@@ -243,14 +243,14 @@ export class ResponseTabs {
   public updateActionButtons(
     hasResponse: boolean,
     isJson: boolean,
-    isXml: boolean = false
+    isXml: boolean = false,
+    canSearch = isJson || isXml
   ): void {
     if (this.actionsGroup) {
       this.actionsGroup.style.display = hasResponse ? 'flex' : 'none';
     }
     if (this.searchButton) {
-      this.searchButton.style.display =
-        hasResponse && (isJson || isXml) ? '' : 'none';
+      this.searchButton.style.display = hasResponse && canSearch ? '' : 'none';
     }
     if (this.exportButton) {
       this.exportButton.style.display = hasResponse && isJson ? '' : 'none';

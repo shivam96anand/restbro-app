@@ -34,7 +34,9 @@ export class TabsManager {
         this.updateTabNameForRequestAndRender(requestId, newName),
       (requestId, updates, markAsModified) =>
         this.updateTabByRequestIdAndRender(requestId, updates, markAsModified),
-      (requestId) => this.clearResponseForRequest(requestId)
+      (requestId) => this.clearResponseForRequest(requestId),
+      (requestId, response, mode) =>
+        this.stateManager.receiveResponse(requestId, response, mode)
     );
   }
 
@@ -73,30 +75,19 @@ export class TabsManager {
     // leaving mode's response on the tab and restore the entering mode's stash,
     // then tell the response panel what to display. Owning this here (not in the
     // event handler) keeps the tab as the single source of truth for responses.
-    document.addEventListener('request-mode-changed', ((e: CustomEvent) => {
-      const detail = e.detail || {};
-      const requestId = detail.requestId as string | undefined;
-      const fromMode = (detail.fromMode as RequestMode) || 'rest';
-      const toMode =
-        (detail.toMode as RequestMode) ||
-        (fromMode === 'rest' ? 'soap' : 'rest');
+    document.addEventListener('request-mode-switched', ((e: CustomEvent) => {
+      // TabsEventHandler has installed the destination request and draft.
+      // Swap the response before saving the completed mode change.
+      const requestId = e.detail?.request?.id as string | undefined;
+      const toMode = e.detail?.requestMode as RequestMode | undefined;
+      if (!requestId || !toMode) return;
+      const fromMode = toMode === 'rest' ? 'soap' : 'rest';
 
-      let restored: {
-        response?: ApiResponse;
-        responseViewState?: RequestTab['responseViewState'];
-      } = {};
-
-      if (requestId) {
-        restored = this.stateManager.swapModeResponses(
-          requestId,
-          fromMode,
-          toMode
-        );
-        this.renderer.renderTabs(
-          this.stateManager.getTabs(),
-          this.stateManager.getActiveTabId()
-        );
-      }
+      const restored = this.stateManager.swapModeResponses(
+        requestId,
+        fromMode,
+        toMode
+      );
 
       document.dispatchEvent(
         new CustomEvent('mode-response-restored', {
@@ -222,11 +213,17 @@ export class TabsManager {
     updates: Partial<RequestTab>,
     markAsModified: boolean
   ): void {
-    this.stateManager.updateTabByRequestId(requestId, updates, markAsModified);
-    this.renderer.renderTabs(
-      this.stateManager.getTabs(),
-      this.stateManager.getActiveTabId()
+    const labelChanged = this.stateManager.updateTabByRequestId(
+      requestId,
+      updates,
+      markAsModified
     );
+    if (labelChanged) {
+      this.renderer.renderTabs(
+        this.stateManager.getTabs(),
+        this.stateManager.getActiveTabId()
+      );
+    }
   }
 
   private closeTabsByRequestIdAndRender(requestId: string): void {

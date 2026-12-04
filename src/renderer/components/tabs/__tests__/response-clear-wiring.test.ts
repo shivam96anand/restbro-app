@@ -28,7 +28,8 @@ describe('TabsEventHandler — response-cleared', () => {
       noop,
       noop,
       noop,
-      (requestId) => cleared.push(requestId)
+      (requestId) => cleared.push(requestId),
+      noop
     );
     handler.setupEventListeners();
 

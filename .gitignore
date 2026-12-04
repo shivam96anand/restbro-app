@@ -29,6 +29,7 @@ coverage/
 src/shared/*.js
 src/shared/*.js.map
 src/shared/*.d.ts
+!src/shared/variable-context.d.ts
 
 # nyc test coverage
 .nyc_output

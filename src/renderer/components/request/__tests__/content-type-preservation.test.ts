@@ -14,6 +14,7 @@ vi.mock('../MonacoJsonEditor', () => ({
         options.onChange(next);
       },
       getValue: () => value,
+      getEditor: () => ({ setPosition: vi.fn() }),
       format: () =>
         options.onChange(JSON.stringify(JSON.parse(value), null, 2)),
       focus: vi.fn(),
@@ -103,6 +104,20 @@ describe('request content-type preservation', () => {
     expect(values()).toEqual(['text/plain']);
     selectBody('none');
     expect(values().filter(Boolean)).toEqual([]);
+  });
+
+  it('does not rescan the headers while typing in the same body format', () => {
+    const sync = vi.spyOn(headers, 'syncDefaultHeader');
+    selectBody('text');
+    const callsAfterFormatChange = sync.mock.calls.length;
+    const textarea =
+      document.querySelector<HTMLTextAreaElement>('#request-body')!;
+    for (const value of ['a', 'ab', 'abc']) {
+      textarea.value = value;
+      textarea.dispatchEvent(new Event('input'));
+    }
+    expect(request.body?.content).toBe('abc');
+    expect(sync).toHaveBeenCalledTimes(callsAfterFormatChange);
   });
 
   it.each([customType, '{{contentType}}', 'application/json'])(

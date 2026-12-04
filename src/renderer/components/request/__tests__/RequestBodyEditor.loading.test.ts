@@ -13,36 +13,33 @@
  * `clear`, `clearEditors`).
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-// Minimal DOM environment – jsdom is configured globally in vitest.config.ts.
-
-// We import the class directly so no Monaco / Electron mocks are needed.
-// The Monaco editor paths are guarded by the JSDOM environment (they won't
-// be reachable from the unit test) but we still need to stub the imports.
-
-vi.mock('../MonacoJsonEditor', () => ({
-  MonacoJsonEditor: vi.fn().mockImplementation(() => ({
-    setValue: vi.fn(),
-    getValue: vi.fn(() => ''),
-    focus: vi.fn(),
-    dispose: vi.fn(),
-    setFontSize: vi.fn(),
-    format: vi.fn(),
-    saveViewState: vi.fn(() => null),
-    restoreViewState: vi.fn(),
-  })),
-}));
-
-vi.mock('../MonacoXmlEditor', () => ({
-  MonacoXmlEditor: vi.fn().mockImplementation(() => ({
-    setValue: vi.fn(),
-    getValue: vi.fn(() => ''),
+function mockTextEditor(options: {
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  let value = options.value;
+  return {
+    setValue: (next: string) => {
+      value = next;
+      options.onChange(next);
+    },
+    getValue: vi.fn(() => value),
+    getEditor: vi.fn(() => ({ setPosition: vi.fn() })),
     focus: vi.fn(),
     dispose: vi.fn(),
     setFontSize: vi.fn(),
     format: vi.fn(() => true),
-  })),
+  };
+}
+
+vi.mock('../MonacoJsonEditor', () => ({
+  MonacoJsonEditor: vi.fn().mockImplementation(mockTextEditor),
+}));
+
+vi.mock('../MonacoXmlEditor', () => ({
+  MonacoXmlEditor: vi.fn().mockImplementation(mockTextEditor),
 }));
 
 vi.mock('../variable-helper', () => ({
@@ -86,9 +83,87 @@ describe('RequestBodyEditor – programmatic loading suppresses onBodyChange', (
     onContentTypeChange.mockClear();
   });
 
+  afterEach(() => {
+    editor.destroy();
+    vi.useRealTimers();
+  });
+
+  function selectFormat(format: string) {
+    const select =
+      container.querySelector<HTMLSelectElement>('#body-type-select')!;
+    select.value = format;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  it('publishes the structured draft immediately and preserves whitespace when changing formats', () => {
+    editor.setBody({ type: 'json', content: '' });
+    expect(editor.getBody().content).toBe('');
+    const draft = '  {"latest":true}\n';
+    const json = editor['monacoEditor']!;
+    json.setValue(draft);
+    expect(onBodyChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ content: draft })
+    );
+    // Only the explicit getBody() above needed a full read.
+    expect(json.getValue).toHaveBeenCalledTimes(1);
+    const raw = container.querySelector<HTMLTextAreaElement>('#request-body')!;
+    expect(raw.value).toBe('');
+    selectFormat('text');
+    expect(raw.value).toBe(draft);
+    selectFormat('xml');
+    expect(editor.getBody().content).toBe(draft);
+    editor.setBody({ type: 'raw', format: 'xml', content: '' });
+    expect(editor.getBody().content).toBe('');
+  });
+
+  it('does not repaint a previous raw draft after switching requests during a typing burst', () => {
+    vi.useFakeTimers();
+    editor.setVariableContext(undefined, { variables: {} });
+    editor.setBody({ type: 'raw', format: 'text', content: '' });
+    const raw = container.querySelector<HTMLTextAreaElement>('#request-body')!;
+    const overlay = container.querySelector<HTMLElement>(
+      '#syntax-highlight-overlay'
+    )!;
+    raw.value = 'before {{value}}';
+    raw.dispatchEvent(new Event('input'));
+    expect(onBodyChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ content: raw.value })
+    );
+    expect(overlay.textContent).toBe('');
+    vi.runAllTimers();
+    expect(overlay.querySelector('.json-variable')?.textContent).toBe(
+      '{{value}}'
+    );
+    raw.value += '!';
+    raw.dispatchEvent(new Event('input'));
+    editor.setBody({ type: 'json', content: '{}' });
+    vi.runAllTimers();
+    expect(overlay.textContent).toBe('');
+    expect(editor.getBody().content).toBe('{}');
+  });
+
   it('setBody() does not fire onBodyChange', () => {
     editor.setBody({ type: 'raw', content: '{"foo":"bar"}', format: 'json' });
     expect(onBodyChange).not.toHaveBeenCalled();
+  });
+
+  it('focuses the new multipart key when adding a field and preserves keyboard focus after removal', () => {
+    editor.setBody({ type: 'form-data', content: '' });
+    const add =
+      container.querySelector<HTMLButtonElement>('#form-data-add-btn')!;
+    const remove = () =>
+      container.querySelector<HTMLButtonElement>('.form-data-delete-btn')!;
+
+    add.click();
+    expect(document.activeElement).toBe(
+      container.querySelectorAll('.form-data-key')[1]
+    );
+    remove().click();
+    expect(document.activeElement).toBe(
+      container.querySelector('.form-data-key')
+    );
+    remove().click();
+    expect(document.activeElement).toBe(add);
   });
 
   it('clear() does not fire onBodyChange', () => {

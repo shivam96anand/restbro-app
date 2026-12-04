@@ -29,11 +29,11 @@ const MAX_DETAIL_LENGTH = 300;
 const ERROR_CODE_COPY: Record<string, { title: string; hint?: string }> = {
   invalid_client: {
     title: 'Client authentication failed',
-    hint: 'Check the Client ID and Client Secret, and confirm the client authentication method (Basic header vs. request body) under Advanced Options.',
+    hint: 'Check the Client ID and Client Secret. In Client Authentication, choose the method used by the working client. For Postman’s Basic header, select “Basic Auth header (Postman)”.',
   },
   unauthorized_client: {
     title: 'Client is not allowed to use this grant',
-    hint: 'Verify the Client ID and Client Secret, and make sure this grant type is enabled for the client on the authorization server.',
+    hint: 'Check the Client ID, Client Secret, and Client Authentication method. Confirm that the authorization server enables this grant for the client.',
   },
   invalid_grant: {
     title: 'Authorization grant is invalid or expired',
@@ -101,7 +101,7 @@ const STATUS_COPY: Record<number, { title: string; hint?: string }> = {
   },
   401: {
     title: 'Client authentication failed',
-    hint: 'Check the Client ID and Client Secret.',
+    hint: 'Check the Client ID, Client Secret, and Client Authentication method.',
   },
   403: {
     title: 'The authorization server refused the request',
@@ -117,7 +117,7 @@ const STATUS_COPY: Record<number, { title: string; hint?: string }> = {
   },
   415: {
     title: 'The server rejected the request content type',
-    hint: 'Try switching the client authentication method under Advanced Options.',
+    hint: 'Check which token request format the authorization server accepts.',
   },
   429: {
     title: 'Too many token requests',
@@ -127,6 +127,12 @@ const STATUS_COPY: Record<number, { title: string; hint?: string }> = {
 
 /** Network/TLS failures that never reach the token endpoint. */
 function formatTransportError(message: string): OAuthErrorDisplay | null {
+  if (message.includes('client certificate through the configured proxy')) {
+    return {
+      title: 'Client certificate requested through the proxy',
+      hint: 'Check the proxy route and whether the token endpoint requires a client certificate.',
+    };
+  }
   if (/cancelled by user|AbortError/i.test(message)) {
     return { title: 'Token request cancelled' };
   }
@@ -278,9 +284,15 @@ export function formatOAuthError(rawMessage: unknown): OAuthErrorDisplay {
     }
   }
 
-  const copy = parsed.code
-    ? ERROR_CODE_COPY[parsed.code.toLowerCase()]
-    : undefined;
+  // Some token endpoints report a generic server_error for a rejected Basic
+  // header. A 401 still calls for checking client authentication.
+  const errorCode = parsed.code?.toLowerCase();
+  const copy =
+    status === 401 && errorCode === 'server_error'
+      ? ERROR_CODE_COPY.invalid_client
+      : errorCode
+        ? ERROR_CODE_COPY[errorCode]
+        : undefined;
   const statusCopy = status !== undefined ? STATUS_COPY[status] : undefined;
 
   const title =

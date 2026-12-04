@@ -23,6 +23,57 @@ afterEach(() => {
 });
 
 describe('environment dialog', () => {
+  it('groups the selected environment actions before Close', async () => {
+    const result = new EnvironmentDialogs(vi.fn()).showManageDialog(envs);
+    const button = (label: string) =>
+      Array.from(document.querySelectorAll('button')).find(
+        (item) => item.textContent === label
+      );
+    await vi.waitFor(() => expect(button('Delete Environment')).toBeDefined());
+    const actions = button('Delete Environment')!.parentElement!;
+    expect(
+      Array.from(actions.querySelectorAll('button'), (item) => item.textContent)
+    ).toEqual(['Set Active', 'Duplicate', 'Delete Environment', 'Close']);
+    button('Set Active')!.click();
+    expect(button('Set Active')).toBeUndefined();
+    button('Duplicate')!.click();
+    expect(
+      document.querySelector<HTMLInputElement>(
+        'input[placeholder="Environment name"]'
+      )?.value
+    ).toBe('Development Copy');
+    button('Globals')!.click();
+    for (const label of ['Set Active', 'Duplicate', 'Delete Environment']) {
+      expect(button(label)).toBeUndefined();
+    }
+    button('Close')!.click();
+    await expect(result).resolves.toMatchObject({ activeEnvironmentId: 'dev' });
+  });
+
+  it.each([
+    ['prod', 'Production'],
+    [undefined, 'Development'],
+    ['missing', 'Development'],
+  ])('opens with active ID %s showing %s', async (activeId, expectedName) => {
+    const result = new EnvironmentDialogs(vi.fn()).showManageDialog(
+      envs,
+      activeId
+    );
+    await vi.waitFor(() => {
+      const selectedRow = document
+        .querySelector('input[type="radio"]:checked')
+        ?.closest<HTMLElement>('[data-environment-name]');
+      expect(selectedRow?.dataset.environmentName).toBe(expectedName);
+      expect(
+        document.querySelector<HTMLInputElement>(
+          'input[placeholder="Environment name"]'
+        )?.value
+      ).toBe(expectedName);
+    });
+    escape();
+    await expect(result).resolves.toBeNull();
+  });
+
   it('closes on Escape from initial focus', async () => {
     const result = new EnvironmentDialogs(vi.fn()).showManageDialog(envs);
     await vi.waitFor(() =>

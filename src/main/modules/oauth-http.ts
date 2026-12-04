@@ -1,9 +1,25 @@
 import { net } from 'electron';
 import { OAuthConfig, OAuthTokenResponse } from '../../shared/types';
+import {
+  fetchClientCredentials,
+  OAuthPostOptions,
+} from './oauth-client-credentials-http';
 
 export const OAUTH_HTTP_TIMEOUT_MS = 30_000;
 const formEncode = (value: string): string =>
   new URLSearchParams({ value }).toString().slice(6);
+
+function basicCredentials(config: OAuthConfig): string {
+  const id = config.clientId;
+  const secret = config.clientSecret || '';
+  // Postman's Basic auth sends the original UTF-8 values. Existing Restbro
+  // requests use RFC 6749 §2.3.1 form encoding and trim pasted credentials.
+  const pair =
+    config.credentials === 'basic'
+      ? `${id}:${secret}`
+      : `${formEncode(id.trim())}:${formEncode(secret.trim())}`;
+  return Buffer.from(pair, 'utf8').toString('base64');
+}
 
 export function validateOAuthConfig(
   config: OAuthConfig,
@@ -51,6 +67,8 @@ export function redactOAuthError(message: string, config: OAuthConfig): string {
     /("(?:access_token|refresh_token|client_secret)"\s*:\s*")[^"]*/gi,
     '$1<REDACTED>'
   );
+  if (config.clientId && config.clientSecret && config.credentials !== 'body')
+    safe = safe.split(basicCredentials(config)).join('<REDACTED>');
   const values = [
     config.clientSecret,
     config.accessToken,
@@ -70,7 +88,8 @@ export async function oauthHttp<T>(
   signal: AbortSignal,
   read: (response: Response) => Promise<T>,
   headers: Record<string, string> = {},
-  timeoutMs = OAUTH_HTTP_TIMEOUT_MS
+  timeoutMs = OAUTH_HTTP_TIMEOUT_MS,
+  clientCredentials = false
 ): Promise<T> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -93,21 +112,21 @@ export async function oauthHttp<T>(
   });
   try {
     if (signal.aborted) throw new Error('OAuth flow cancelled by user');
-    return await Promise.race([
-      net
-        .fetch(url, {
-          method: 'POST',
-          headers: {
-            Accept: 'application/json',
-            'Content-Type': 'application/x-www-form-urlencoded',
-            ...headers,
-          },
-          body: params.toString(),
-          signal: controller.signal,
-        })
-        .then(read),
-      interrupted,
-    ]);
+    const options: OAuthPostOptions = {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/x-www-form-urlencoded',
+        ...headers,
+      },
+      body: params.toString(),
+      signal: controller.signal,
+    };
+    const request =
+      clientCredentials && new URL(url).protocol === 'https:'
+        ? fetchClientCredentials(url, options)
+        : net.fetch(url, options);
+    return await Promise.race([request.then(read), interrupted]);
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort', onAbort);
@@ -122,13 +141,17 @@ export async function tokenRequest(
 ): Promise<OAuthTokenResponse> {
   validateOAuthConfig(config);
   const headers: Record<string, string> = {};
-  const clientId = config.clientId.trim();
-  const secret = config.clientSecret?.trim();
+  const legacyBasic =
+    config.credentials !== 'basic' && config.credentials !== 'body';
+  const clientId = legacyBasic ? config.clientId.trim() : config.clientId;
+  const secret = legacyBasic
+    ? config.clientSecret?.trim()
+    : config.clientSecret;
   if (config.credentials === 'body' || !secret) {
     params.set('client_id', clientId);
     if (secret) params.set('client_secret', secret);
   } else {
-    headers.Authorization = `Basic ${Buffer.from(`${formEncode(clientId)}:${formEncode(secret)}`).toString('base64')}`;
+    headers.Authorization = `Basic ${basicCredentials(config)}`;
   }
   for (const field of ['scope', 'resource', 'audience'] as const) {
     if (config[field]?.trim()) params.set(field, config[field]!.trim());
@@ -192,7 +215,8 @@ export async function tokenRequest(
         };
       },
       headers,
-      timeoutMs
+      timeoutMs,
+      config.grantType === 'client_credentials'
     );
   } catch (error) {
     throw new Error(

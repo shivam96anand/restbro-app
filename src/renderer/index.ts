@@ -72,6 +72,8 @@ class RestbroRenderer {
   private toastManager: ToastManager;
   private historyPanel: HistoryPanel;
   private sendOptionsManager!: SendOptionsManager;
+  private loadingWorkspace = true;
+  private lastQueuedHistory?: ReturnType<HistoryManager['getHistory']>;
   private autoSaveTimer: number | null = null;
 
   constructor() {
@@ -189,6 +191,7 @@ class RestbroRenderer {
   }
 
   private async loadInitialState(): Promise<void> {
+    this.loadingWorkspace = true;
     try {
       const state = await window.restbro.store.get();
       this.themeManager.setTheme(state.theme);
@@ -196,6 +199,7 @@ class RestbroRenderer {
       await this.collectionsManager.setCollections(state.collections);
       this.tabsManager.setTabs(state.openTabs, state.activeTabId);
       this.historyManager.setHistory((state as any).history || []);
+      this.lastQueuedHistory = this.historyManager.getHistory();
       this.historyManager.setClearedResponses(
         (state as any).clearedResponses || {}
       );
@@ -212,6 +216,8 @@ class RestbroRenderer {
       hydrateBodyFontSize(state.editorSettings?.bodyFontSize);
     } catch (error) {
       console.error('Failed to load initial state:', error);
+    } finally {
+      this.loadingWorkspace = false;
     }
   }
 
@@ -250,14 +256,20 @@ class RestbroRenderer {
   }
 
   private async saveState(): Promise<void> {
+    if (this.loadingWorkspace) return;
+    const history = this.historyManager.getHistory();
+    const historyChanged = history !== this.lastQueuedHistory;
     try {
       const tabs = this.tabsManager.getTabs();
-      const history = this.historyManager.getHistory();
 
       const state = {
         collections: this.collectionsManager.getCollections(),
         openTabs: sanitizeTabsForPersistence(tabs),
-        history: sanitizeHistoryForPersistence(history),
+        // HistoryManager replaces the list on changes. Routine edits need not
+        // copy up to 100 full response bodies across the process boundary.
+        ...(historyChanged && {
+          history: sanitizeHistoryForPersistence(history),
+        }),
         activeTabId: this.tabsManager.getActiveTabId(),
         theme: this.themeManager.getCurrentTheme(),
         navOrder: this.appManager.getNavOrder(),
@@ -265,8 +277,11 @@ class RestbroRenderer {
         activeEnvironmentId: this.environmentManager.getActiveEnvironmentId(),
         clearedResponses: this.historyManager.getClearedResponses(),
       };
+      this.lastQueuedHistory = history;
       await window.restbro.store.set(state);
     } catch (error) {
+      if (historyChanged && history === this.lastQueuedHistory)
+        this.lastQueuedHistory = undefined;
       console.error('Failed to save state:', error);
     }
   }

@@ -87,7 +87,8 @@ export class ResponseActions {
     response: ApiResponse | null,
     activeTab: string,
     isJsonResponse: boolean,
-    isXmlResponse: boolean = false
+    isXmlResponse: boolean = false,
+    canFold = true
   ): void {
     const shouldShow =
       activeTab === 'body' && response && (isJsonResponse || isXmlResponse);
@@ -100,8 +101,8 @@ export class ResponseActions {
       const expandBtn =
         this.actionsContainer?.querySelector<HTMLElement>('#expand-btn');
       if (openNotepadBtn) openNotepadBtn.style.display = '';
-      if (collapseBtn) collapseBtn.style.display = '';
-      if (expandBtn) expandBtn.style.display = '';
+      if (collapseBtn) collapseBtn.style.display = canFold ? '' : 'none';
+      if (expandBtn) expandBtn.style.display = canFold ? '' : 'none';
     } else {
       this.hide();
     }

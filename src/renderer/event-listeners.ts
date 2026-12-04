@@ -29,17 +29,48 @@ export function setupEventListeners(deps: EventListenersDeps): void {
     historyManager,
     environmentManager,
     askAiTab,
-    saveState,
   } = deps;
+
+  // An edit updates the tab and collection synchronously. Send their latest
+  // state across the Electron bridge together after a pause in typing.
+  let pendingSave: number | undefined;
+  const saveState = () => {
+    window.clearTimeout(pendingSave);
+    pendingSave = undefined;
+    return deps.saveState();
+  };
+  const persistChange = (event: Event) => {
+    if (!(event as CustomEvent).detail?.deferSave) {
+      void saveState();
+      return;
+    }
+    window.clearTimeout(pendingSave);
+    pendingSave = window.setTimeout(saveState, 350);
+  };
+  document.addEventListener('tabs-changed', persistChange);
+  document.addEventListener('collections-changed', persistChange);
+  document.addEventListener('focusout', (event) => {
+    if (pendingSave === undefined) return;
+    const host = document.getElementById('request-body-editor-host');
+    if (
+      host?.contains(event.target as Node) &&
+      !host.contains(event.relatedTarget as Node)
+    ) {
+      void saveState();
+    }
+  });
 
   document.addEventListener('environment-tokens-invalidated', () => {
     clearEnvironmentTokens(
       collectionsManager.getCollections(),
       tabsManager.getTabs()
     );
-    historyManager.getHistory().forEach((item) => {
-      item.request = clearGeneratedToken(item.request)!;
-    });
+    historyManager.setHistory(
+      historyManager.getHistory().map((item) => ({
+        ...item,
+        request: clearGeneratedToken(item.request)!,
+      }))
+    );
     void saveState();
   });
 
@@ -115,11 +146,6 @@ export function setupEventListeners(deps: EventListenersDeps): void {
     }
   });
 
-  // Listen for tab changes to trigger state saves
-  document.addEventListener('tabs-changed', () => {
-    saveState();
-  });
-
   // History modal: clicking a row opens a tab with the historical
   // request + its response so the user can re-send / inspect / clone it.
   document.addEventListener('open-request-from-history', (e: Event) => {
@@ -152,9 +178,7 @@ export function setupEventListeners(deps: EventListenersDeps): void {
   });
 
   // Listen for history changes to trigger state saves
-  document.addEventListener('history-changed', () => {
-    saveState();
-  });
+  document.addEventListener('history-changed', persistChange);
 
   // Listen for request updates to save back to collection
   document.addEventListener('request-updated', (e: Event) => {
@@ -174,11 +198,6 @@ export function setupEventListeners(deps: EventListenersDeps): void {
         );
       }
     }
-  });
-
-  // Listen for collection changes to trigger state saves
-  document.addEventListener('collections-changed', () => {
-    saveState();
   });
 
   document.addEventListener('nav-order-changed', () => {

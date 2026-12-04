@@ -180,17 +180,41 @@ export class TabsStateManager {
     requestId: string,
     updates: Partial<RequestTab>,
     markAsModified: boolean = false
-  ): void {
+  ): boolean {
     const tabIndex = this.tabs.findIndex((tab) => tab.request.id === requestId);
-    if (tabIndex === -1) return;
+    if (tabIndex === -1) return false;
 
     const currentTab = this.tabs[tabIndex];
-    this.tabs[tabIndex] = this.mergeTabUpdates(
-      currentTab,
-      updates,
-      markAsModified
+    const nextTab = this.mergeTabUpdates(currentTab, updates, markAsModified);
+    this.tabs[tabIndex] = nextTab;
+    this.saveState(Boolean(updates.request || updates.response));
+    return (
+      nextTab.isModified !== currentTab.isModified ||
+      nextTab.name !== currentTab.name
     );
-    this.saveState();
+  }
+
+  receiveResponse(
+    requestId: string,
+    response: ApiResponse,
+    sentMode?: RequestMode
+  ): void {
+    const tab = this.tabs.find(
+      (candidate) => candidate.request.id === requestId
+    );
+    if (!tab) return;
+    const activeMode = tab.requestMode ?? 'rest';
+    if (!sentMode || sentMode === activeMode) {
+      tab.response = response;
+      tab.responseViewState = undefined;
+    } else if (sentMode === 'soap') {
+      tab.soapResponse = response;
+      tab.soapResponseViewState = undefined;
+    } else {
+      tab.restResponse = response;
+      tab.restResponseViewState = undefined;
+    }
+    this.saveState(true);
   }
 
   /**
@@ -532,15 +556,17 @@ export class TabsStateManager {
       ...currentTab,
       ...updates,
       responseViewState,
-      isModified: markAsModified ? true : currentTab.isModified,
+      isModified:
+        markAsModified || (updates.isModified ?? currentTab.isModified),
     };
   }
 
-  private saveState(): void {
+  private saveState(deferSave = false): void {
     const event = new CustomEvent('tabs-changed', {
       detail: {
         tabs: this.tabs,
         activeTabId: this.activeTabId,
+        deferSave,
       },
     });
     document.dispatchEvent(event);

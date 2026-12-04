@@ -1,6 +1,7 @@
 /**
  * HTML templates for AdHoc target editor
  */
+import { clientAuthenticationOptions } from '../request/OAuth2UIRenderer';
 
 export class TargetAdHocTemplates {
   static getMainTemplate(): string {
@@ -155,10 +156,9 @@ export class TargetAdHocTemplates {
           <input type="text" id="target-oauth-header-prefix" placeholder="Bearer" value="Bearer">
         </div>
         <div class="oauth-field">
-          <label>Send Credentials</label>
+          <label for="target-oauth-credentials">Client Authentication</label>
           <select id="target-oauth-credentials" class="form-input">
-            <option value="headers">As Headers</option>
-            <option value="body">In Request Body</option>
+            ${clientAuthenticationOptions}
           </select>
         </div>
 

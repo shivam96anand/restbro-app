@@ -12,6 +12,7 @@ import * as zlib from 'zlib';
 import { URL } from 'url';
 import { RequestBuilder } from './request-builder';
 import { RequestErrorFormatter } from './request-error-formatter';
+import { sendLocalhostRequest } from './localhost-connection';
 import { getHttpsAgentForRequest } from './https-agent-cache';
 import {
   DEFAULT_REQUEST_TIMEOUT_MS,
@@ -377,7 +378,7 @@ class RequestManager {
             }
           }
 
-          const req = httpModule.request(options, (res) => {
+          const onResponse = (res: http.IncomingMessage): void => {
             // Handle redirects
             const statusCode = res.statusCode || 0;
             if (
@@ -431,30 +432,41 @@ class RequestManager {
             }
 
             this.handleResponse(res, startTime, safeResolve, maxResponseSize);
-          });
+          };
 
-          req.on('error', (error) => {
+          const onError = (error: Error): void => {
             this.handleRequestError(error, targetUrl, startTime, safeResolve);
-          });
+          };
 
-          // Set timeout
-          if (timeoutMs > 0) {
-            req.setTimeout(timeoutMs, () => {
-              req.destroy(
-                new Error(`Request timed out after ${timeoutMs / 1000}s`)
-              );
-            });
+          const send = (
+            connectionOptions: http.RequestOptions,
+            handleError: (error: Error) => void
+          ): void => {
+            if (settled) return;
+            const req = httpModule.request(connectionOptions, onResponse);
+            req.on('error', handleError);
+
+            if (timeoutMs > 0) {
+              req.setTimeout(timeoutMs, () => {
+                req.destroy(
+                  new Error(`Request timed out after ${timeoutMs / 1000}s`)
+                );
+              });
+            }
+
+            this.activeRequests.set(requestId, { req, reject: safeReject });
+            if (bodyData) req.write(bodyData);
+            req.end();
+          };
+
+          if (
+            parsedUrl.hostname === 'localhost' &&
+            !(proxyEnabled && proxyUrl)
+          ) {
+            sendLocalhostRequest(options, send, onError);
+          } else {
+            send(options, onError);
           }
-
-          this.activeRequests.set(requestId, { req, reject: safeReject });
-
-          // Write body data if present. Redirected GETs already have body
-          // cleared in the 303 branch above.
-          if (bodyData) {
-            req.write(bodyData);
-          }
-
-          req.end();
         };
 
         executeRequest(urlString, 0);

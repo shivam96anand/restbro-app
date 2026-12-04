@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RequestManager } from '../../request-manager';
 import { ApiRequest, RequestTab } from '../../../../shared/types';
 
@@ -9,6 +9,84 @@ vi.mock('../request-editors-manager', () => ({
 vi.mock('../request-form-handler', () => ({ RequestFormHandler: vi.fn() }));
 
 describe('request loading isolation', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('coalesces SOAP parsing while typing and checks the current XML before an immediate send', async () => {
+    vi.useFakeTimers();
+    const parser = vi.spyOn(DOMParser.prototype, 'parseFromString');
+    const send = vi.fn().mockResolvedValue({ status: 200 });
+    Object.assign(window, { restbro: { request: { send } } });
+    const manager = new RequestManager();
+    manager['currentMode'] = 'soap';
+    const data = manager['dataManager'];
+    data.setRequestMode('soap');
+    data.setCurrentRequest({
+      id: 'soap',
+      name: 'SOAP',
+      method: 'POST',
+      headers: {},
+      url: 'https://example.invalid',
+      soap: { version: '1.2' },
+    });
+    const edit = (content: string) =>
+      manager['updateRequest']({
+        body: { type: 'raw', format: 'xml', content },
+      });
+    for (const text of ['<a', '<ab', '<abc/>']) edit(text);
+    expect(parser).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(500);
+    expect(parser).toHaveBeenCalledTimes(1);
+    edit('<incomplete');
+    await data['sendRequest']();
+    expect(send).not.toHaveBeenCalled();
+    edit('<fixed/>');
+    await data['sendRequest']();
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: expect.objectContaining({ content: '<fixed/>' }),
+      })
+    );
+    expect(parser).toHaveBeenCalledTimes(3);
+    vi.advanceTimersByTime(500);
+    expect(parser).toHaveBeenCalledTimes(3);
+  });
+
+  it('publishes the destination draft before waiting for its variable context', async () => {
+    const manager = new RequestManager();
+    manager['currentTabId'] = 'owner';
+    let resume!: () => void;
+    Object.assign(manager, {
+      loadVariableContext: () =>
+        new Promise<void>((resolve) => {
+          resume = resolve;
+        }),
+    });
+    const request: ApiRequest = {
+      id: 'owner',
+      name: 'Owner',
+      method: 'POST',
+      url: 'https://example.invalid',
+      headers: {},
+      soap: { version: '1.2' },
+    };
+    const switched = vi.fn();
+    document.addEventListener('request-mode-switched', switched, {
+      once: true,
+    });
+    const transition = manager['switchToMode']('soap', request, 'body');
+    expect(switched.mock.calls[0][0].detail).toMatchObject({
+      request,
+      requestMode: 'soap',
+    });
+    // Simulate leaving before the lookup finishes.
+    manager['requestLoadVersion']++;
+    resume();
+    await transition;
+  });
+
   it.each(['B', 'A', 'closed'])(
     'ignores older loads after switching to %s',
     async (destination) => {

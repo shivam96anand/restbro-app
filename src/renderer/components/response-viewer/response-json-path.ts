@@ -29,26 +29,23 @@ export function jsonPathAtOffset(text: string, offset: number): string {
     const ch = text[i];
 
     if (ch === '"') {
-      // Read a full JSON string token (handles escapes).
-      i++;
-      let str = '';
+      // Skip value strings without copying them. Only keys contribute to the path.
+      const start = i++;
       while (i < text.length) {
-        const c = text[i];
-        if (c === '\\') {
-          str += text[i + 1] ?? '';
-          i += 2;
-          continue;
-        }
-        if (c === '"') {
-          i++;
-          break;
-        }
-        str += c;
-        i++;
+        const c = text[i++];
+        if (c === '\\') i++;
+        else if (c === '"') break;
       }
       const top = stack[stack.length - 1];
-      if (top && top.type === 'object' && top.expectKey) {
-        top.key = str;
+      if (top?.type === 'object' && top.expectKey) {
+        const token = text.slice(start, i);
+        try {
+          top.key = token.includes('\\')
+            ? JSON.parse(token)
+            : token.slice(1, -1);
+        } catch {
+          top.key = token.slice(1, -1);
+        }
         top.expectKey = false;
       }
       continue;

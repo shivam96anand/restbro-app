@@ -48,7 +48,8 @@ export class RequestDataManager {
 
   constructor(
     onShowError: (message: string) => void,
-    editorsManager?: RequestEditorsManager
+    editorsManager?: RequestEditorsManager,
+    private readonly beforeSend?: (request: ApiRequest) => void
   ) {
     this.onShowError = onShowError;
     this.editorsManager = editorsManager;
@@ -185,6 +186,9 @@ export class RequestDataManager {
       });
     }
 
+    document.addEventListener('active-details-tab-changed', () => {
+      this.scheduleUnifiedPreviewUpdate();
+    });
     this.scheduleUnifiedPreviewUpdate();
   }
 
@@ -242,6 +246,11 @@ export class RequestDataManager {
   }
 
   setRequestValidity(isValid: boolean, reason = ''): void {
+    if (
+      isValid === this.isCurrentRequestValid &&
+      reason === this.currentInvalidReason
+    )
+      return;
     this.isCurrentRequestValid = isValid;
     this.currentInvalidReason = reason;
     const isCurrentTabSending = this.currentRequest
@@ -276,13 +285,21 @@ export class RequestDataManager {
     this.curlPreviewRenderToken++;
     this.codePreviewRenderToken++;
     const output = this.getCurlOutputElement();
-    if (output) output.value = '';
-    this.refreshCredentialWarning();
+    if (output?.value) {
+      output.value = '';
+      this.refreshCredentialWarning();
+    }
     if (this.curlPreviewUpdateTimeout) {
       window.clearTimeout(this.curlPreviewUpdateTimeout);
     }
+    if (!document.getElementById('curl-section')?.classList.contains('active'))
+      return;
     this.curlPreviewUpdateTimeout = window.setTimeout(() => {
-      void this.renderUnifiedPreview();
+      if (
+        document.getElementById('curl-section')?.classList.contains('active')
+      ) {
+        void this.renderUnifiedPreview();
+      }
     }, 120);
   }
 
@@ -493,6 +510,7 @@ export class RequestDataManager {
 
   private async sendRequest(): Promise<void> {
     if (!this.currentRequest) return;
+    this.beforeSend?.(this.currentRequest);
     if (!this.isCurrentRequestValid) {
       this.uiHelpers.showToast(
         this.currentInvalidReason || 'Request is invalid'
@@ -515,7 +533,11 @@ export class RequestDataManager {
 
     // Dispatch event to show loading state in response panel
     const sendingEvent = new CustomEvent('request-sending', {
-      detail: { timestamp: Date.now(), requestId },
+      detail: {
+        timestamp: Date.now(),
+        requestId,
+        requestMode: sendingRequestMode,
+      },
     });
     document.dispatchEvent(sendingEvent);
 

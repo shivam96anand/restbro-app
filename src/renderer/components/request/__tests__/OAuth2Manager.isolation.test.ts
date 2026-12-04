@@ -21,6 +21,7 @@ describe('OAuth editor isolation', () => {
   let manager: OAuth2Manager;
   let auth: AuthConfigManager;
   let updates: ReturnType<typeof vi.fn>;
+  let startFlow: () => Promise<OAuthResult>;
   let helpers: UIHelpers;
   let resolver: VariableResolver;
   let finish: (value: OAuthResult) => void;
@@ -32,10 +33,11 @@ describe('OAuth editor isolation', () => {
     pending = new Promise((resolve) => {
       finish = resolve;
     });
+    startFlow = vi.fn(() => pending);
     Object.assign(window, {
       restbro: {
         oauth: {
-          startFlow: vi.fn(() => pending),
+          startFlow,
           refreshToken: vi.fn(() => pending),
         },
       },
@@ -59,6 +61,31 @@ describe('OAuth editor isolation', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('uses the displayed authentication method for new and older requests', async () => {
+    const field = () =>
+      document.querySelector<HTMLSelectElement>(
+        '#oauth-client-authentication'
+      )!;
+    expect(field().value).toBe('headers');
+    expect(field().closest('#oauth-advanced-content')).toBeNull();
+    field().value = 'body';
+    field().dispatchEvent(new Event('change', { bubbles: true }));
+    expect(updates).toHaveBeenCalledWith(
+      expect.objectContaining({ credentials: 'body' })
+    );
+    auth.load({ type: 'oauth2', config: {} }, 'folder-B', 'B');
+    expect(field().value).toBe('basic');
+    const operation = manager['handleGetToken']();
+    await vi.waitFor(() =>
+      expect(startFlow).toHaveBeenCalledWith(
+        expect.objectContaining({ credentials: 'basic' }),
+        { requestId: 'B' }
+      )
+    );
+    finish({ success: false, error: 'Test complete' });
+    await operation;
   });
 
   it.each(['get', 'refresh'])(

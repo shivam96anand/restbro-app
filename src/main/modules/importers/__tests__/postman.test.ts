@@ -125,6 +125,7 @@ describe('postman.ts', () => {
                   { key: 'clientId', value: '{{poq_clientid}}' },
                   { key: 'accessTokenUrl', value: '{{poq_tokenurl}}' },
                   { key: 'grant_type', value: 'client_credentials' },
+                  { key: 'client_authentication', value: 'header' },
                 ],
               },
             },
@@ -136,6 +137,7 @@ describe('postman.ts', () => {
         type: 'oauth2',
         config: {
           grantType: 'client_credentials',
+          credentials: 'basic',
           clientId: '{{poq_clientid}}',
           clientSecret: '{{poq_clientsecret}}',
           tokenUrl: '{{poq_tokenurl}}',
@@ -155,6 +157,8 @@ describe('postman.ts', () => {
                 { key: 'clientId', value: '{{cid}}' },
                 { key: 'accessTokenUrl', value: '{{tokenurl}}' },
                 { key: 'grant_type', value: 'client_credentials' },
+                { key: 'client_authentication', value: 'body' },
+                { key: 'addTokenTo', value: 'header' },
               ],
             },
             item: [
@@ -175,6 +179,7 @@ describe('postman.ts', () => {
         type: 'oauth2',
         config: {
           grantType: 'client_credentials',
+          credentials: 'body',
           clientId: '{{cid}}',
           tokenUrl: '{{tokenurl}}',
         },

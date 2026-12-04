@@ -1,6 +1,3 @@
-import { ApiResponse } from '../../../shared/types';
-import { ResponseSearchConfig } from '../../types/response-types';
-
 export class ResponseSearch {
   private searchContainer: HTMLElement | null = null;
   private searchInput: HTMLInputElement | null = null;
@@ -12,10 +9,7 @@ export class ResponseSearch {
   private onSearchChangeCallback: ((query: string) => void) | null = null;
   private onNavigateCallback: ((direction: number) => void) | null = null;
 
-  constructor(
-    container: HTMLElement,
-    private config: ResponseSearchConfig
-  ) {
+  constructor(container: HTMLElement) {
     this.createSearchInterface(container);
     this.setupEventListeners();
   }
@@ -32,7 +26,7 @@ export class ResponseSearch {
 
       this.searchContainer.innerHTML = `
         <div class="floating-search-content">
-          <input type="text" class="floating-search-input" placeholder="Search in response...">
+          <input type="text" class="floating-search-input" aria-label="Find in response" placeholder="Search in response...">
           <span class="floating-search-results">0/0</span>
           <button id="search-prev" class="search-nav-btn" title="Previous match">↑</button>
           <button id="search-next" class="search-nav-btn" title="Next match">↓</button>
@@ -86,10 +80,8 @@ export class ResponseSearch {
       this.searchContainer.style.display = 'flex';
       this.isVisible = true;
 
-      // Focus the input
-      setTimeout(() => {
-        this.searchInput?.focus();
-      }, 100);
+      this.searchInput?.focus();
+      this.searchInput?.select();
     }
   }
 

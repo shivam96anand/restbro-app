@@ -27,7 +27,7 @@ export class CollectionsManager {
       const { request, collectionId, forceSaveAs } = e.detail || {};
       if (!request) return;
       if (!forceSaveAs && collectionId) {
-        this.core.updateCollectionRequest(collectionId, request);
+        this.core.updateCollectionRequest(collectionId, request, false);
         document.dispatchEvent(
           new CustomEvent('request-saved', {
             detail: { requestId: request.id, collectionId },

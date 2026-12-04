@@ -74,7 +74,15 @@ Existing behaviour you must not casually change:
 - **OAuth** — `oauth.ts` owns shared exchanges and cancellation by request id;
   `oauth-http.ts` owns credential encoding, validation, redaction, and the
   30-second deadline (including response bodies); `oauth-flows.ts` owns browser
-  and device flows. `request-oauth.ts` prepares tokens for ordinary requests and
+  and device flows. Token requests support literal Basic auth (Postman),
+  form-body credentials, and RFC 6749 form-encoded Basic auth (the default for
+  older saved configs). Use the same method for refreshes as for new grants.
+  HTTPS client-credentials exchanges follow same-origin redirects on Chromium.
+  On Electron 26's optional-client-certificate handshake error before any
+  redirect or HTTP response, retry once through Node's verified TLS transport
+  only when Chromium resolves a direct proxy route. Keep the original abort
+  signal and deadline. The fallback sends credentials only to the original URL.
+  `request-oauth.ts` prepares tokens for ordinary requests and
   load tests. Reuse valid tokens, renew expired/expiring tokens, and force one
   renewal on an API 401. Refresh-token rotation and token issue time must survive
   updates; missing expiry stays unknown. Only an invalid/expired refresh grant
@@ -106,6 +114,9 @@ Rules:
 - **Migrations are additive only.** Merge loaded data into `defaultState`.
   Never delete, rename in place, or reshape a field that existing users have —
   a bad migration destroys real user data.
+- The request editor and code previews read variable scopes using
+  `store:get-variable-context`. Return the active environment, globals, and
+  merged ancestor variables so IPC serialization stays independent of response size.
 - Never write files from the renderer. Route small UI state through the
   dedicated channels (`collections-state:*`, `jsonviewer-state:*`) or `store:set`.
 - History retains the newest 100 entries with complete captured response bodies,

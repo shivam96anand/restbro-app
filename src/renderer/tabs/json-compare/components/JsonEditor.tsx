@@ -16,7 +16,7 @@ import React, {
   useState,
 } from 'react';
 import * as monaco from 'monaco-editor';
-import { defineRestbroJsonTheme } from '../../../utils/monaco-restbro-theme';
+import { getRestbroMonacoTheme } from '../../../utils/monaco-restbro-theme';
 import type { DiffDecoration } from '../types';
 import { findTextRangeForPath } from '../utils/diffMap';
 import Icon from './Icon';
@@ -34,15 +34,6 @@ interface JsonEditorProps {
 export interface JsonEditorRef {
   revealPath: (path: string) => void;
   focusEditor: () => void;
-}
-
-let themeRegistered = false;
-
-function registerOrUpdateTheme(): void {
-  // Monaco themes are global: preserve request/response XML and array rules.
-  defineRestbroJsonTheme();
-  monaco.editor.setTheme('restbro-json');
-  themeRegistered = true;
 }
 
 const JsonEditor = forwardRef<JsonEditorRef, JsonEditorProps>(
@@ -156,12 +147,11 @@ const JsonEditor = forwardRef<JsonEditorRef, JsonEditorProps>(
     // ---------- mount Monaco ----------
     useEffect(() => {
       if (!containerRef.current) return;
-      if (!themeRegistered) registerOrUpdateTheme();
 
       const editor = monaco.editor.create(containerRef.current, {
         value,
         language: 'json',
-        theme: 'restbro-json',
+        theme: getRestbroMonacoTheme(),
         automaticLayout: true,
         minimap: { enabled: false },
         scrollBeyondLastLine: false,
@@ -192,13 +182,9 @@ const JsonEditor = forwardRef<JsonEditorRef, JsonEditorProps>(
       });
       validateJson(value);
 
-      const onThemeChanged = () => registerOrUpdateTheme();
-      document.addEventListener('theme-changed', onThemeChanged);
-
       return () => {
         changeDisposable.dispose();
         editor.dispose();
-        document.removeEventListener('theme-changed', onThemeChanged);
         if (validationTimerRef.current)
           clearTimeout(validationTimerRef.current);
       };

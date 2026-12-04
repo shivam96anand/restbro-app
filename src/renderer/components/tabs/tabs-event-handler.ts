@@ -1,4 +1,9 @@
-import { ApiRequest, RequestMode, RequestTab } from '../../../shared/types';
+import {
+  ApiRequest,
+  ApiResponse,
+  RequestMode,
+  RequestTab,
+} from '../../../shared/types';
 import { cloneApiRequest } from '../../../shared/clone-request';
 import { iconHtml } from '../../utils/icons';
 
@@ -41,7 +46,12 @@ export class TabsEventHandler {
       updates: Partial<RequestTab>,
       markAsModified: boolean
     ) => void,
-    onClearResponseForRequest: (requestId: string) => void
+    onClearResponseForRequest: (requestId: string) => void,
+    private readonly onReceiveResponse: (
+      requestId: string,
+      response: ApiResponse,
+      requestMode?: RequestMode
+    ) => void
   ) {
     this.onCreateNewTab = onCreateNewTab;
     this.onSwitchToTab = onSwitchToTab;
@@ -154,8 +164,11 @@ export class TabsEventHandler {
       const response = customEvent.detail.response;
       const request = customEvent.detail.request;
       if (response && request) {
-        // Route response to the tab that owns this request, not the active tab
-        this.onUpdateTabByRequestId(request.id, { response }, false);
+        this.onReceiveResponse(
+          request.id,
+          response,
+          customEvent.detail.requestMode
+        );
       }
     });
 

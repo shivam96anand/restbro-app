@@ -9,6 +9,7 @@ import { readFileSync } from 'fs';
 import { readFile, writeFile } from 'fs/promises';
 import { IPC_CHANNELS } from '../../shared/ipc';
 import { storeManager } from './store-manager';
+import { buildFolderVars } from './variables';
 import { approvedPaths, FILE_ACCESS_DENIED_MESSAGE } from './approved-paths';
 import { requestManager } from './request-manager';
 import { loadTestEngine } from './loadtest-engine';
@@ -24,6 +25,7 @@ import {
   Collection,
   ApiRequest,
   AppState,
+  VariableContext,
   LoadTestConfig,
   LoadTestSummary,
   OAuthConfig,
@@ -55,6 +57,20 @@ class IpcManager {
     ipcMain.handle(IPC_CHANNELS.STORE_GET, (): AppState => {
       return storeManager.getState();
     });
+
+    ipcMain.handle(
+      IPC_CHANNELS.STORE_GET_VARIABLE_CONTEXT,
+      (_, collectionId?: string): VariableContext => {
+        const state = storeManager.getState();
+        return {
+          activeEnvironment: state.environments.find(
+            (env) => env.id === state.activeEnvironmentId
+          ),
+          globals: state.globals,
+          folderVars: buildFolderVars(collectionId, state.collections),
+        };
+      }
+    );
 
     ipcMain.handle(
       IPC_CHANNELS.STORE_SET,

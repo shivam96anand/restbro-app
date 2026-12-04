@@ -1,5 +1,6 @@
 export const IPC_CHANNELS = {
   STORE_GET: 'store:get',
+  STORE_GET_VARIABLE_CONTEXT: 'store:get-variable-context',
   STORE_SET: 'store:set',
   REQUEST_SEND: 'request:send',
   REQUEST_CANCEL: 'request:cancel',

@@ -153,6 +153,11 @@ It may change only defaults it created in the current editor session; loaded
 headers and rows edited by the user take precedence, including custom JSON media
 types. Explicit header changes (for example SOAP configuration) use `updateHeader`.
 
+Update request drafts, tabs and collections synchronously while typing. Mark
+request-edit persistence events with `deferSave` so the renderer shares a save
+after typing pauses. Explicit saves, tab switches and window hide/unload persist
+the latest state immediately.
+
 ## 6. React islands
 
 React + MUI is allowed **only** as an isolated island mounted by a vanilla

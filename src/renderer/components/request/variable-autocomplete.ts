@@ -6,6 +6,8 @@
 import { Environment } from '../../../shared/types';
 import { getSystemVariableDefinitions } from '../../../shared/system-variables';
 
+type VariableInput = HTMLInputElement | HTMLTextAreaElement;
+
 interface AutocompleteOption {
   name: string;
   value: string;
@@ -13,7 +15,7 @@ interface AutocompleteOption {
 }
 
 let globalAutocompleteBox: HTMLDivElement | null = null;
-let currentInputElement: HTMLInputElement | null = null;
+let currentInputElement: VariableInput | null = null;
 let selectedIndex = -1;
 let filteredOptions: AutocompleteOption[] = [];
 
@@ -106,7 +108,7 @@ function filterOptions(
  * Detects if cursor is inside "{{...}}" and returns the search query
  */
 function detectVariableContext(
-  input: HTMLInputElement
+  input: VariableInput
 ): { isInVariable: boolean; query: string; startPos: number } | null {
   const value = input.value;
   const cursorPos = input.selectionStart || 0;
@@ -140,7 +142,7 @@ function detectVariableContext(
  * Creates the autocomplete dropdown
  */
 function createAutocompleteBox(
-  inputElement: HTMLInputElement,
+  inputElement: VariableInput,
   options: AutocompleteOption[]
 ): HTMLDivElement {
   const box = document.createElement('div');
@@ -207,7 +209,7 @@ function createAutocompleteBox(
  * Positions the autocomplete box below the input
  */
 function positionAutocompleteBox(
-  inputElement: HTMLInputElement,
+  inputElement: VariableInput,
   box: HTMLDivElement
 ): void {
   const inputRect = inputElement.getBoundingClientRect();
@@ -243,7 +245,7 @@ function updateSelection(): void {
  * Selects an option and inserts it into the input
  */
 function selectOption(
-  inputElement: HTMLInputElement,
+  inputElement: VariableInput,
   option: AutocompleteOption
 ): void {
   const context = detectVariableContext(inputElement);
@@ -276,7 +278,7 @@ function selectOption(
  * Shows or updates the autocomplete box
  */
 export function showAutocomplete(
-  inputElement: HTMLInputElement,
+  inputElement: VariableInput,
   activeEnvironment: Environment | undefined,
   globals: { variables: Record<string, string> },
   folderVars: Record<string, string>
@@ -319,7 +321,7 @@ export function showAutocomplete(
  */
 export function handleAutocompleteKeydown(
   event: KeyboardEvent,
-  inputElement: HTMLInputElement
+  inputElement: VariableInput
 ): boolean {
   if (!globalAutocompleteBox || filteredOptions.length === 0) {
     return false; // Let the event propagate
@@ -368,7 +370,7 @@ export function handleAutocompleteKeydown(
  * Sets up autocomplete for an input element
  */
 export function setupAutocomplete(
-  inputElement: HTMLInputElement,
+  inputElement: VariableInput,
   getContext: () => {
     activeEnvironment: Environment | undefined;
     globals: { variables: Record<string, string> };
@@ -393,7 +395,9 @@ export function setupAutocomplete(
   });
 
   // Handle keyboard navigation
-  inputElement.addEventListener('keydown', (event) => {
+  const keyboardTarget: HTMLElement = inputElement;
+  keyboardTarget.addEventListener('keydown', (event) => {
+    if (event.isComposing) return;
     handleAutocompleteKeydown(event, inputElement);
   });
 
@@ -424,7 +428,7 @@ export function setupAutocomplete(
 /**
  * Cleanup autocomplete (call when input is removed)
  */
-export function cleanupAutocomplete(inputElement: HTMLInputElement): void {
+export function cleanupAutocomplete(inputElement: VariableInput): void {
   if (currentInputElement === inputElement) {
     removeAutocompleteBox();
   }

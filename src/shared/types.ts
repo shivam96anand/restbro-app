@@ -1,3 +1,6 @@
+import type { Environment, Globals, VariableContext } from './variable-context';
+export type { Environment, Globals, VariableContext } from './variable-context';
+
 export interface Collection {
   id: string;
   name: string;
@@ -68,7 +71,7 @@ export interface ApiRequest {
   body?: {
     type: 'none' | 'json' | 'raw' | 'form-data' | 'form-urlencoded';
     content: string;
-    format?: 'json' | 'xml' | 'yaml' | 'text' | 'form-urlencoded';
+    format?: 'json' | 'xml' | 'yaml' | 'text' | 'form-urlencoded' | 'form-data';
     contentType?: string;
     formDataFields?: FormDataField[];
   };
@@ -151,22 +154,6 @@ export interface AppTheme {
   name: string;
   primaryColor: string;
   accentColor: string;
-}
-
-export interface Environment {
-  id: string;
-  name: string;
-  variables: Record<string, string>;
-  variableDescriptions?: Record<string, string>;
-  /** Per-variable secret flag. When true, the value is masked in the UI. */
-  variableSecrets?: Record<string, boolean>;
-}
-
-export interface Globals {
-  variables: Record<string, string>;
-  variableDescriptions?: Record<string, string>;
-  /** Per-variable secret flag. When true, the value is masked in the UI. */
-  variableSecrets?: Record<string, boolean>;
 }
 
 export interface CollectionsUIState {
@@ -451,7 +438,8 @@ export interface OAuthConfig {
   refreshToken?: string;
   expiresAt?: string;
   issuedAt?: string;
-  credentials?: 'headers' | 'body';
+  /** 'headers' and older configs use RFC 6749 form encoding before Basic auth. */
+  credentials?: 'basic' | 'headers' | 'body';
   resource?: string;
   audience?: string;
 }
@@ -478,6 +466,7 @@ export interface OAuthResult {
 
 export interface IpcChannels {
   'store:get': () => AppState;
+  'store:get-variable-context': (collectionId?: string) => VariableContext;
   'store:set': (state: Partial<AppState>) => void;
   'request:send': (request: ApiRequest) => ApiResponse;
   'request:cancel': (requestId: string) => boolean;

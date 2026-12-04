@@ -2,6 +2,14 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   test: {
+    // Monaco declares only a browser ESM entry. Resolve its exact package
+    // name so tests can mock the editor API without loading the browser bundle.
+    alias: [
+      {
+        find: /^monaco-editor$/,
+        replacement: require.resolve('monaco-editor/esm/vs/editor/editor.main.js'),
+      },
+    ],
     globals: true,
     environment: 'node',
     include: ['src/**/__tests__/**/*.test.ts'],
@@ -31,6 +39,9 @@ export default defineConfig({
         'src/renderer/components/notepad/notepad-store.ts',
         'src/renderer/components/json-viewer/parser.ts',
         'src/renderer/components/json-viewer/search.ts',
+        'src/renderer/components/response-viewer/response-text.ts',
+        'src/renderer/components/response-viewer/raw-text-layout.ts',
+        'src/renderer/components/response-viewer/raw-json-colors.ts',
         'src/renderer/components/json-viewer/formatter.ts',
         'src/renderer/tabs/json-compare/state/**',
         'src/renderer/tabs/json-compare/utils/**',

@@ -4,17 +4,26 @@
  */
 
 import * as monaco from 'monaco-editor';
-import { forceInitialViewportTokenization } from './monaco-tokenization';
+import {
+  createBodyMonacoEditor,
+  forceInitialViewportTokenization,
+} from './monaco-tokenization';
+import { JsonBodyValidation } from './json-body-validation';
+import { observeBodyEdits } from './monaco-body-edits';
 import { resetFoldingRanges } from './monaco-folding';
-import { parseJsonErrorOffset, validateJsonText } from './json-error-position';
-import { defineRestbroJsonTheme } from '../../utils/monaco-restbro-theme';
+import {
+  JsonValidationResult,
+  parseJsonErrorOffset,
+  validateJsonText,
+} from './json-error-position';
+import { getRestbroMonacoTheme } from '../../utils/monaco-restbro-theme';
 import { getBodyFontSize } from '../../utils/body-font-size';
 
 export interface MonacoJsonEditorOptions {
   container: HTMLElement;
   value: string;
   onChange: (value: string) => void;
-  onValidityChange?: (valid: boolean, error?: string) => void;
+  onValidityChange?: (valid: boolean, error?: string, empty?: boolean) => void;
   readOnly?: boolean;
   /**
    * When true, Cmd/Ctrl+F toggles the find widget (open when hidden, close
@@ -27,14 +36,17 @@ export class MonacoJsonEditor {
   private editor: monaco.editor.IStandaloneCodeEditor | null = null;
   private container: HTMLElement;
   private onChange: (value: string) => void;
-  private onValidityChange?: (valid: boolean, error?: string) => void;
+  private onValidityChange?: (
+    valid: boolean,
+    error?: string,
+    empty?: boolean
+  ) => void;
   private readOnly: boolean;
   private toggleFindShortcut: boolean;
   private findShortcutHandler?: (e: KeyboardEvent) => void;
   private errorDecorations: monaco.editor.IEditorDecorationsCollection | null =
     null;
-  private themeChangeHandler = () => this.updateMonacoTheme();
-  private validateTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly validation?: JsonBodyValidation;
 
   constructor(options: MonacoJsonEditorOptions) {
     this.container = options.container;
@@ -43,24 +55,19 @@ export class MonacoJsonEditor {
     this.readOnly = options.readOnly ?? false;
     this.toggleFindShortcut = options.toggleFindShortcut ?? false;
 
+    if (!this.readOnly || this.onValidityChange) {
+      this.validation = new JsonBodyValidation((result) =>
+        this.reportValidation(result, result.empty)
+      );
+    }
     this.initialize(options.value);
   }
 
-  private updateMonacoTheme(): void {
-    defineRestbroJsonTheme();
-    // Apply theme globally (affects all Monaco editors)
-    monaco.editor.setTheme('restbro-json');
-  }
-
   private initialize(value: string): void {
-    // Define initial theme
-    this.updateMonacoTheme();
-
-    // Create editor
-    this.editor = monaco.editor.create(this.container, {
+    this.editor = createBodyMonacoEditor(this.container, {
       value,
       language: 'json',
-      theme: 'restbro-json',
+      theme: getRestbroMonacoTheme(),
       automaticLayout: true,
       minimap: { enabled: false },
       overviewRulerBorder: false,
@@ -75,8 +82,8 @@ export class MonacoJsonEditor {
       fontSize: getBodyFontSize(),
       lineNumbers: 'on',
       folding: true,
-      formatOnPaste: !this.readOnly,
-      formatOnType: !this.readOnly,
+      formatOnPaste: false,
+      formatOnType: false,
       readOnly: this.readOnly,
       domReadOnly: this.readOnly,
       fontFamily:
@@ -102,17 +109,19 @@ export class MonacoJsonEditor {
     // themed (avoids Monaco's white-then-colored syntax-highlight flash).
     forceInitialViewportTokenization(this.editor);
 
-    // Listen to content changes
-    this.editor.onDidChangeModelContent(() => {
-      const newValue = this.editor?.getValue() || '';
-      this.onChange(newValue);
-      this.scheduleValidation(newValue);
-    });
-
-    // Initial validation
-    this.validateJson(value);
-
-    document.addEventListener('theme-changed', this.themeChangeHandler);
+    if (this.readOnly) {
+      this.editor.onDidChangeModelContent(() => {
+        const text = this.getValue();
+        this.onChange(text);
+        this.validation?.schedule(text);
+      });
+    } else {
+      observeBodyEdits(this.editor, (text) => {
+        this.onChange(text);
+        this.validation?.schedule(text);
+      });
+    }
+    this.validation?.schedule(value);
 
     if (this.toggleFindShortcut) {
       this.setupFindToggleShortcut();
@@ -141,82 +150,49 @@ export class MonacoJsonEditor {
     this.container.addEventListener('keydown', this.findShortcutHandler, true);
   }
 
-  /**
-   * Monaco forbids mutating decorations from inside onDidChangeModelContent,
-   * so validation is deferred. The delay also avoids re-parsing a large body
-   * on every keystroke.
-   */
-  private scheduleValidation(text: string): void {
-    if (this.validateTimer) clearTimeout(this.validateTimer);
-    this.validateTimer = setTimeout(() => {
-      this.validateTimer = null;
-      this.validateJson(text);
-    }, 150);
-  }
-
-  private validateJson(text: string): void {
-    const result = validateJsonText(text);
-    if (result.valid) {
-      this.clearErrorDecorations();
-      this.onValidityChange?.(true);
+  private reportValidation(result: JsonValidationResult, empty: boolean): void {
+    const model = this.editor?.getModel();
+    if (!model) return;
+    const message = result.error ?? '';
+    const offset =
+      parseJsonErrorOffset(message) ??
+      (/unexpected end/i.test(message) ? model.getValueLength() : null);
+    if (result.valid || offset === null) {
+      this.errorDecorations?.clear();
+      this.onValidityChange?.(
+        result.valid,
+        result.valid ? undefined : 'Invalid JSON',
+        empty
+      );
       return;
     }
-    this.addErrorDecoration(text, result.error ?? 'Invalid JSON');
-    this.onValidityChange?.(false, result.error);
-  }
-
-  private clearErrorDecorations(): void {
-    this.errorDecorations?.clear();
-  }
-
-  /** Lazily create the collection so it survives across validations. */
-  private setErrorDecorations(
-    decorations: monaco.editor.IModelDeltaDecoration[]
-  ): void {
-    if (!this.editor) return;
-    this.errorDecorations ??= this.editor.createDecorationsCollection();
-    this.errorDecorations.set(decorations);
-  }
-
-  private addErrorDecoration(text: string, errorMessage: string): void {
-    if (!this.editor) return;
-    const model = this.editor.getModel();
-    if (!model) return;
-
-    const options: monaco.editor.IModelDecorationOptions = {
-      className: 'json-error-decoration',
-      glyphMarginClassName: 'json-error-glyph',
-      isWholeLine: false,
-    };
-
-    const offset = parseJsonErrorOffset(errorMessage);
-    if (offset !== null) {
-      const pos = model.getPositionAt(offset);
-      this.setErrorDecorations([
-        {
-          range: new monaco.Range(
-            pos.lineNumber,
-            pos.column,
-            pos.lineNumber,
-            pos.column + 1
-          ),
-          options,
+    const pos = model.getPositionAt(offset);
+    const start = Math.min(
+      pos.column,
+      Math.max(1, model.getLineMaxColumn(pos.lineNumber) - 1)
+    );
+    // Mark one character even for an incomplete document. Avoid exposing the
+    // snippets of a request body that some JS engines include in parse errors.
+    this.errorDecorations ??= this.editor!.createDecorationsCollection();
+    this.errorDecorations.set([
+      {
+        range: new monaco.Range(
+          pos.lineNumber,
+          start,
+          pos.lineNumber,
+          start + 1
+        ),
+        options: {
+          className: 'json-error-decoration',
+          glyphMarginClassName: 'json-error-glyph',
         },
-      ]);
-    } else {
-      const lineCount = model.getLineCount();
-      this.setErrorDecorations([
-        {
-          range: new monaco.Range(
-            1,
-            1,
-            lineCount,
-            model.getLineMaxColumn(lineCount)
-          ),
-          options,
-        },
-      ]);
-    }
+      },
+    ]);
+    this.onValidityChange?.(
+      false,
+      `Invalid JSON at line ${pos.lineNumber} column ${pos.column}`,
+      false
+    );
   }
 
   public getValue(): string {
@@ -230,7 +206,6 @@ export class MonacoJsonEditor {
       // before paint (e.g. switching requests) to avoid the white flash.
       forceInitialViewportTokenization(this.editor);
       resetFoldingRanges(this.editor);
-      this.validateJson(value);
     }
   }
 
@@ -244,24 +219,32 @@ export class MonacoJsonEditor {
     }
   }
 
-  public format(): void {
-    if (!this.editor) return;
-
-    const text = this.editor.getValue().trim();
-    if (!text) return;
-
-    try {
-      const parsed = JSON.parse(text);
-      const formatted = JSON.stringify(parsed, null, 2);
-      this.editor.setValue(formatted);
-      this.onValidityChange?.(true);
-    } catch (error) {
-      // Don't format if invalid
-      this.onValidityChange?.(
-        false,
-        error instanceof Error ? error.message : 'Invalid JSON'
-      );
+  public async format(): Promise<boolean> {
+    const editor = this.editor;
+    const model = editor?.getModel();
+    if (!editor || !model || this.readOnly) return false;
+    const text = editor.getValue();
+    if (!text.trim()) return false;
+    const result = validateJsonText(text);
+    if (!result.valid) {
+      this.reportValidation(result, false);
+      return false;
     }
+
+    // Monaco edits whitespace in place and supplies undo and cursor mapping.
+    // It preserves duplicate keys, exponent notation and oversized integers.
+    const version = model.getVersionId();
+    await monaco.languages.json.getWorker();
+    if (
+      this.editor !== editor ||
+      model.isDisposed() ||
+      model.getVersionId() !== version
+    )
+      return false;
+    const action = editor.getAction('editor.action.formatDocument');
+    if (!action?.isSupported()) throw new Error('JSON formatter unavailable');
+    await action.run();
+    return this.editor === editor;
   }
 
   /** Fold all regions in the editor */
@@ -358,14 +341,11 @@ export class MonacoJsonEditor {
     this.editor.restoreViewState(
       state as unknown as monaco.editor.ICodeEditorViewState
     );
+    forceInitialViewportTokenization(this.editor);
   }
 
   public dispose(): void {
-    document.removeEventListener('theme-changed', this.themeChangeHandler);
-    if (this.validateTimer) {
-      clearTimeout(this.validateTimer);
-      this.validateTimer = null;
-    }
+    this.validation?.dispose();
     if (this.findShortcutHandler) {
       this.container.removeEventListener(
         'keydown',

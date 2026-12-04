@@ -55,7 +55,9 @@ describe('ResponseViewer', () => {
     document.body.innerHTML = '';
     container = createContainer();
     viewer = new ResponseViewer(container, {
-      maxResponseDisplaySize: 10 * 1024 * 1024,
+      prettyConfig: {},
+      rawConfig: { wrapLines: true, fontSize: 12 },
+      headersConfig: { showSize: true, groupByType: false },
     });
   });
 
@@ -229,5 +231,153 @@ describe('ResponseViewer', () => {
       // clear() shows the default placeholder
       expect(bodyEl?.textContent).toBeTruthy();
     });
+  });
+});
+
+describe('large, single-line inventory responses', () => {
+  let viewer: ResponseViewer;
+  const response = (body: string, timestamp = 1) => ({
+    body,
+    timestamp,
+    headers: { 'Content-Type': 'application/json' },
+    status: 200,
+    statusText: 'OK',
+    time: 5,
+    size: body.length,
+  });
+
+  beforeEach(() => {
+    document.body.replaceChildren();
+    viewer = new ResponseViewer(createContainer(), {
+      prettyConfig: {},
+      rawConfig: { wrapLines: true, fontSize: 12 },
+      headersConfig: { showSize: true, groupByType: false },
+    });
+  });
+
+  it('keeps the whole raw body searchable beyond the rendered viewport', async () => {
+    const raw = JSON.stringify(
+      Array.from({ length: 300 }, (_, i) => ({
+        description: 'inventory '.repeat(820),
+        id: 'product-' + i,
+      }))
+    );
+    await viewer.displayResponse(response(raw));
+    expect(viewer.getViewMode()).toBe('raw');
+    expect(viewer.getJsonText()).toBe(raw);
+    expect(viewer.canFold()).toBe(false);
+    expect(viewer.getBodyStats()?.lines).toBe(1);
+    expect(document.querySelector('.raw-response-key')?.textContent).toBe(
+      '"description"'
+    );
+    expect(
+      document.querySelector('.cm-content')?.textContent?.length
+    ).toBeLessThan(40000);
+    viewer.toggleMonacoSearch();
+    const input = document.querySelector<HTMLInputElement>(
+      '.floating-search-input'
+    )!;
+    input.value = 'PRODUCT-299';
+    input.dispatchEvent(new Event('input'));
+    await vi.waitFor(() =>
+      expect(viewer.getSearchInfo()).toEqual({ total: 1, current: 1 })
+    );
+    viewer.clear();
+    expect(viewer.getJsonText()).toBe(null);
+  });
+
+  it('remembers switching a large response back to Raw when it reopens', async () => {
+    const payload = { ...response('{"value":42}'), size: 3 * 1024 * 1024 };
+    await viewer.displayResponse(payload);
+    await viewer.setViewMode('pretty');
+    expect(viewer.getViewMode()).toBe('pretty');
+    const selection = vi.fn();
+    document.addEventListener(
+      'response-large-json-pretty-selected',
+      selection,
+      { once: true }
+    );
+    await viewer.setViewMode('raw');
+    expect(selection.mock.calls[0][0].detail.selected).toBe(false);
+    await viewer.displayResponse(payload);
+    expect(viewer.getViewMode()).toBe('raw');
+    viewer.clear();
+  });
+
+  it('defers large XML formatting and preserves a searchable raw log or error body', async () => {
+    const xml = {
+      ...response('<root><sku>1</sku></root>'),
+      headers: { 'Content-Type': 'application/xml' },
+      size: 3 * 1024 * 1024,
+    };
+    const parse = vi.spyOn(DOMParser.prototype, 'parseFromString');
+    await viewer.displayResponse(xml);
+    expect(parse).not.toHaveBeenCalled();
+    expect(viewer.isXmlBody()).toBe(true);
+    expect(viewer.getViewMode()).toBe('raw');
+    expect(viewer.canFold()).toBe(false);
+    expect(viewer.canSearch()).toBe(true);
+    await viewer.setViewMode('pretty');
+    expect(viewer.canFold()).toBe(true);
+    expect(viewer.getPrettyXml()).toContain('  <sku>1</sku>');
+    parse.mockRestore();
+    await viewer.displayResponse({
+      ...xml,
+      body: 'large log',
+      status: 500,
+      headers: { 'Content-Type': 'text/plain' },
+    });
+    expect(viewer.getAvailableViewModes()).toEqual([]);
+    expect(viewer.canSearch()).toBe(true);
+    expect(document.querySelector('.cm-content')?.textContent).toBe(
+      'large log'
+    );
+    viewer.destroy();
+  });
+
+  it('opens large HTML in a bounded source view and allows an explicit preview', async () => {
+    await viewer.displayResponse({
+      ...response('<html><body>large</body></html>'),
+      size: 4 * 1024 * 1024,
+      headers: { 'Content-Type': 'text/html' },
+    });
+    expect(document.querySelector('iframe')).toBeNull();
+    expect(document.querySelector('.cm-content')?.textContent).toContain(
+      '<body>'
+    );
+    const buttons = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('#response-body button')
+    );
+    buttons.find((b) => b.textContent === 'Preview')!.click();
+    expect(document.querySelector('iframe')).toBeTruthy();
+    expect(viewer.canSearch()).toBe(false);
+    buttons.find((b) => b.textContent === 'Source')!.click();
+    expect(viewer.canSearch()).toBe(true);
+    viewer.destroy();
+  });
+
+  it('enlarges the existing response panel and restores it on Escape', async () => {
+    const panel = document.querySelector('#response-container')!;
+    panel.className = 'response-panel';
+    await viewer.displayResponse(response('{"id":"large"}'));
+    viewer.openFullscreen();
+    expect(
+      document.querySelector('.json-fullscreen-modal .response-panel')
+    ).toBe(panel);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(panel.parentNode).toBe(document.body);
+    expect(document.querySelector('.json-fullscreen-modal')).toBeNull();
+    viewer.destroy();
+  });
+
+  it('discards a pending Pretty Print when a different response arrives', async () => {
+    const staleBody = '{"items":[' + '"sku",'.repeat(370000) + '"old"]}';
+    await viewer.displayResponse(response(staleBody));
+    const formatting = viewer.setViewMode('pretty');
+    await viewer.displayResponse(response('{"new":true}', 2));
+    await formatting;
+    expect(viewer.getJsonText()).toBe('{\n  "new": true\n}');
+    expect(viewer.getBodyStats()?.chars).toBe(12);
+    viewer.destroy();
   });
 });

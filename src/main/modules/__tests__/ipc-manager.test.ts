@@ -180,6 +180,7 @@ describe('ipc-manager.ts', () => {
       // All channels that have ipcMain.handle in the source
       const expectedChannels = [
         IPC_CHANNELS.STORE_GET,
+        IPC_CHANNELS.STORE_GET_VARIABLE_CONTEXT,
         IPC_CHANNELS.STORE_SET,
         IPC_CHANNELS.REQUEST_SEND,
         IPC_CHANNELS.REQUEST_CANCEL,
@@ -251,6 +252,61 @@ describe('ipc-manager.ts', () => {
   });
 
   describe('store:get / store:set', () => {
+    it('returns only active variable data without reading saved tabs or history', () => {
+      const parent: Collection = {
+        id: 'parent',
+        name: 'Parent',
+        type: 'folder',
+        variables: { root: 'root', shared: 'parent' },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      const environment = {
+        id: 'active',
+        name: 'Active',
+        variables: { host: 'active.example' },
+        variableSecrets: { host: true },
+      };
+      const globals = { variables: { scope: 'read' } };
+      const state = createState({
+        activeEnvironmentId: environment.id,
+        environments: [
+          { id: 'other', name: 'Other', variables: {} },
+          environment,
+        ],
+        globals,
+        collections: [
+          parent,
+          {
+            ...parent,
+            id: 'child',
+            parentId: parent.id,
+            variables: { shared: 'child' },
+          },
+        ],
+      });
+      const denyRead = () => {
+        throw new Error('Variable lookups must not read stored responses');
+      };
+      Object.defineProperties(state, {
+        history: { get: denyRead },
+        openTabs: { get: denyRead },
+      });
+      vi.mocked(storeManager.getState).mockReturnValue(state);
+      const handler = getHandler(IPC_CHANNELS.STORE_GET_VARIABLE_CONTEXT)!;
+      expect(handler({}, 'child')).toEqual({
+        activeEnvironment: environment,
+        globals,
+        folderVars: { root: 'root', shared: 'child' },
+      });
+      state.activeEnvironmentId = undefined;
+      expect(handler({})).toEqual({
+        activeEnvironment: undefined,
+        globals,
+        folderVars: {},
+      });
+    });
+
     it('store:get returns current state from storeManager', () => {
       const state = createState({
         collections: [

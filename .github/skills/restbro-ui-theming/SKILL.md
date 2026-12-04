@@ -102,20 +102,13 @@ Hard rules:
 
 ## 6. Monaco editors
 
-Monaco does not read CSS variables. Editors define a theme from the live token
-values and **must re-apply it on theme change**:
-
-```ts
-document.addEventListener('theme-changed', () => this.updateMonacoTheme());
-```
-
-- Read the current color with
-  `getComputedStyle(document.documentElement).getPropertyValue('--primary-color')`.
-- `monaco.editor.setTheme()` is **global** — it affects every editor. Register
-  one shared theme (`restbro-json` includes XML token rules for exactly this
-  reason) instead of calling `setTheme` per editor. See
-  `MonacoXmlEditor.applyTheme()` for the non-clobbering pattern.
-- Await `warmUpMonacoLanguages()` before creating saved request editors; loading grammars after initialization can paint uncolored text first. Remove per-editor theme listeners on disposal and avoid delayed global theme reapplication.
+- Use `getRestbroMonacoTheme()` when creating an editor. Monaco shares its token
+  palette across every model. The helper reads live CSS colors, defines each
+  palette once per change, and selects neutral punctuation only in the Notepad
+  tab. Its application-wide listeners handle theme and navigation changes.
+- Await `warmUpMonacoLanguages()` before creating saved request editors. After
+  loading content or restoring the viewport, call `forceInitialViewportTokenization`
+  so visible JSON and XML receive their tokens before paint.
 - Always set `scrollbarSlider.background/hoverBackground/activeBackground` so
   Monaco's sliders match the native ones.
 

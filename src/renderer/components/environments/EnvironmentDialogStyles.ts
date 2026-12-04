@@ -111,7 +111,7 @@ export class EnvironmentDialogStyles {
     overflow: hidden;
   `;
 
-  // Row holding the tab pills (left) and the Delete/Close actions (right).
+  // Row holding the tab pills (left) and the dialog actions (right).
   static readonly tabsRow = `
     flex: 0 0 auto;
     display: flex;
@@ -321,7 +321,7 @@ export class EnvironmentDialogStyles {
     gap: 4px;
   `;
 
-  // Name input + per-environment actions (Set Active / Duplicate) on one line.
+  // Name input and active badge.
   static readonly nameRow = `
     display: flex;
     align-items: center;

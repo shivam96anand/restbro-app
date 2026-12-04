@@ -70,7 +70,9 @@ describe('ResponseViewer — SOAP/XML action buttons', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     viewer = new ResponseViewer(container, {
-      maxResponseDisplaySize: 10 * 1024 * 1024,
+      prettyConfig: {},
+      rawConfig: { wrapLines: true, fontSize: 12 },
+      headersConfig: { showSize: true, groupByType: false },
     });
     await viewer.displayResponse(soapResponse(), 'soap');
   });
@@ -78,6 +80,48 @@ describe('ResponseViewer — SOAP/XML action buttons', () => {
   it('renders the body through the XML editor', () => {
     expect(viewer.isXmlBody()).toBe(true);
     expect(viewer.isJsonBody()).toBe(false);
+  });
+
+  it('preserves SOAP fault content through large raw-to-pretty and fullscreen views', async () => {
+    const message =
+      '<message code="&quot;"> prefix &amp; <b>mixed</b> tail &lt; </message>';
+    const body =
+      '<soap:Envelope xmlns:soap="urn:soap"><soap:Fault><!--detail-->' +
+      message +
+      '<extra><![CDATA[<raw>]]></extra><keep xml:space="preserve"> <x/> </keep>' +
+      '</soap:Fault></soap:Envelope>';
+    const chip = document.createElement('span');
+    chip.id = 'meta-soap-fault';
+    document.body.appendChild(chip);
+    await viewer.displayResponse(
+      { ...soapResponse(), body, size: 3 * 1024 * 1024 },
+      'soap'
+    );
+    expect(viewer.getViewMode()).toBe('raw');
+    await viewer.setViewMode('pretty');
+    const pretty = viewer.getPrettyXml()!;
+    expect(pretty).toContain(message);
+    expect(pretty).toContain('<!--detail-->');
+    expect(pretty).toContain('<![CDATA[<raw>]]>');
+    expect(pretty).toContain('<keep xml:space="preserve"> <x/> </keep>');
+    expect(chip.style.display).toBe('inline-flex');
+    viewer.openFullscreen();
+    expect(openFullscreenXml).toHaveBeenCalledWith(pretty, true);
+  });
+
+  it('retains an internal DTD and falls back to raw text for malformed XML', async () => {
+    const body =
+      '<!DOCTYPE sample [<!ENTITY notice "captured">]><sample>&notice;</sample>';
+    await viewer.displayResponse({ ...soapResponse(), body }, 'soap');
+    expect(viewer.getPrettyXml()).toBe(body);
+    await viewer.displayResponse(
+      { ...soapResponse(), body: '<broken>' },
+      'soap'
+    );
+    expect(viewer.isXmlBody()).toBe(false);
+    expect(document.querySelector('#response-body code')?.textContent).toBe(
+      '<broken>'
+    );
   });
 
   it('Top scrolls the XML editor', () => {

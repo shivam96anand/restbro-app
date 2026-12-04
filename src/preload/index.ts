@@ -1,8 +1,10 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { VariableContext } from '../shared/variable-context';
 
 // Inline IPC channels to avoid module resolution issues in sandbox
 const IPC_CHANNELS = {
   STORE_GET: 'store:get',
+  STORE_GET_VARIABLE_CONTEXT: 'store:get-variable-context',
   STORE_SET: 'store:set',
   REQUEST_SEND: 'request:send',
   REQUEST_CANCEL: 'request:cancel',
@@ -287,7 +289,7 @@ interface OAuthConfig {
   refreshToken?: string;
   expiresAt?: string;
   issuedAt?: string;
-  credentials?: 'headers' | 'body';
+  credentials?: 'basic' | 'headers' | 'body';
   resource?: string;
   audience?: string;
 }
@@ -476,6 +478,8 @@ interface MenuActionMessage {
 const restbroAPI = {
   store: {
     get: (): Promise<AppState> => ipcRenderer.invoke(IPC_CHANNELS.STORE_GET),
+    getVariableContext: (collectionId?: string): Promise<VariableContext> =>
+      ipcRenderer.invoke(IPC_CHANNELS.STORE_GET_VARIABLE_CONTEXT, collectionId),
     set: (updates: Partial<AppState>): Promise<void> =>
       ipcRenderer.invoke(IPC_CHANNELS.STORE_SET, updates),
   },

@@ -25,6 +25,15 @@ describe('formatOAuthError', () => {
     expect(result.hint).toBeTruthy();
   });
 
+  it('explains a 401 with a generic server_error as an authentication failure', () => {
+    const result = formatOAuthError(
+      'Token request failed: 401 Unauthorized - {"error":"server_error","error_description":"access_denied"}'
+    );
+    expect(result.title).toBe('Client authentication failed');
+    expect(result.detail).toBe('HTTP 401 · access_denied');
+    expect(result.hint).toContain('Basic Auth header (Postman)');
+  });
+
   it('strips a leading "Error: " prefix added by callers', () => {
     const result = formatOAuthError(
       'Error: Token request failed: 400 Bad Request - {"error":"invalid_grant","error_description":"Refresh token expired"}'
@@ -93,6 +102,13 @@ describe('formatOAuthError', () => {
     expect(formatOAuthError('connect ETIMEDOUT 10.0.0.1:443').title).toBe(
       'The authorization server timed out'
     );
+  });
+
+  it('identifies a proxy client-certificate challenge', () => {
+    const error = formatOAuthError(
+      'The OAuth endpoint requested a TLS client certificate through the configured proxy.'
+    );
+    expect(error.title).toBe('Client certificate requested through the proxy');
   });
 
   it('reports user cancellation without a hint', () => {

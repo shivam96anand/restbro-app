@@ -1,57 +1,52 @@
-/**
- * Shared helpers to eliminate Monaco's "white then colored" syntax-highlight flash.
- *
- * There are two independent causes, and both are handled here:
- *
- * 1. Monaco defers syntactic tokenization to a background scheduler, so a freshly
- *    created (or freshly `setValue`-d) editor paints its text with the default
- *    (white) foreground until that async pass runs. Under main-thread contention
- *    (e.g. switching requests, or a large response arriving) that pass can be
- *    queued behind other work and lag visibly.
- *    -> `forceInitialViewportTokenization`
- *
- * 2. The grammar itself is loaded lazily, in its own chunk, the first time a
- *    model of that language exists. Until it arrives there is no tokenizer at
- *    all, so nothing can be colored.
- *    -> `warmUpMonacoLanguages`
- */
-
 import * as monaco from 'monaco-editor';
 
-/**
- * `forceTokenization` lives on Monaco's runtime model (ITokenizationTextModelPart)
- * but is intentionally omitted from the public `monaco.d.ts`. Narrow the shape so
- * we stay type-safe (and feature-detect it) at this boundary instead of `any`.
- */
+/** A pretty response can have 300K short lines while still being only a few
+ * megabytes. Keep the grammar on for that case. Monaco fixes this flag at
+ * model creation; restore the standalone default for unrelated future models.
+ * Above Monaco's 20 MiB size threshold its memory protections still apply. */
+export function createBodyMonacoEditor(
+  container: HTMLElement,
+  options: monaco.editor.IStandaloneEditorConstructionOptions & {
+    value: string;
+  }
+): monaco.editor.IStandaloneCodeEditor {
+  const length = options.value.length;
+  if (length < 300_000 || length > 20 * 1024 * 1024) {
+    return monaco.editor.create(container, options);
+  }
+  const editor = monaco.editor.create(container, {
+    ...options,
+    largeFileOptimizations: false,
+  });
+  editor.updateOptions({ largeFileOptimizations: true });
+  return editor;
+}
+
+// Monaco 0.52 exposes these hooks on runtime standalone editors/models.
+type ViewportEditor = monaco.editor.ICodeEditor & {
+  handleInitialized?: () => void;
+};
 type TokenizableModel = monaco.editor.ITextModel & {
-  tokenization?: {
-    forceTokenization?: (lineNumber: number) => void;
-  };
+  tokenization?: { forceTokenization?: (lineNumber: number) => void };
 };
 
 /**
- * Upper bound on lines tokenized synchronously. A viewport is only tens of lines;
- * a few hundred covers the initial view plus scroll headroom without freezing the
- * UI thread on very large payloads.
- */
-const MAX_SYNC_TOKENIZE_LINES = 500;
-
-/**
- * Synchronously tokenize the top of the model so the next paint is already
- * themed. Call after creating an editor and after replacing its content via
- * `setValue`. Safe no-op if the runtime API is unavailable.
+ * Render with the current viewport's grammar tokens in this turn. Monaco's
+ * stabilized-viewport hook can jump over off-screen lines, including folds.
+ * Its single-line fast path can leave the first line to the idle tokenizer.
  */
 export function forceInitialViewportTokenization(
-  editor: monaco.editor.IStandaloneCodeEditor | null
+  editor: ViewportEditor | null
 ): void {
   const model = editor?.getModel() as TokenizableModel | null | undefined;
-  if (!model?.tokenization?.forceTokenization) return;
-
-  const lines = Math.min(model.getLineCount(), MAX_SYNC_TOKENIZE_LINES);
-  model.tokenization.forceTokenization(lines);
-  // create()/setValue() may already have painted the null-tokenizer DOM.
-  // Flush the updated tokens now instead of waiting for a later render frame.
-  editor?.render(true);
+  if (!editor || !model) return;
+  editor.handleInitialized?.();
+  const ranges = editor.getVisibleRanges();
+  const end = ranges[0]?.endLineNumber ?? 1;
+  if ((ranges[0]?.startLineNumber ?? 1) === 1 && end <= 200) {
+    model.tokenization?.forceTokenization?.(end);
+  }
+  editor.render(true);
 }
 
 let warmUpPromise: Promise<void> | null = null;

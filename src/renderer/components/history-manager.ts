@@ -90,7 +90,7 @@ export class HistoryManager {
     this.history = sanitizeHistoryForPersistence(this.history);
 
     // Trigger state save
-    this.saveHistory();
+    this.saveHistory(true);
   }
 
   /**
@@ -163,10 +163,10 @@ export class HistoryManager {
     return Math.random().toString(36).substr(2, 9);
   }
 
-  private saveHistory(): void {
+  private saveHistory(deferSave = false): void {
     // Trigger a state save by dispatching an event
     const event = new CustomEvent('history-changed', {
-      detail: { history: this.history },
+      detail: { history: this.history, deferSave },
     });
     document.dispatchEvent(event);
   }

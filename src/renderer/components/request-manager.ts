@@ -6,19 +6,18 @@ import {
   RequestMode,
   RequestTab,
   SoapRequestConfig,
+  VariableContext,
 } from '../../shared/types';
 import { cloneApiRequest } from '../../shared/clone-request';
 import { RequestFormHandler } from './request/request-form-handler';
 import { RequestEditorsManager } from './request/request-editors-manager';
 import { RequestDataManager } from './request/request-data-manager';
-import { buildFolderVars } from './request/variable-helper';
-import { RequestStateCache, VariableContext } from '../types/request-types';
+import { RequestStateCache } from '../types/request-types';
 import {
   AUTO_SOAP_CONTENT_TYPES,
   buildSoapEnvelopeTemplate,
   getSoapContentType,
   parseXml,
-  prettyPrintXml,
   SOAP_CONTENT_TYPE_11,
   SOAP_CONTENT_TYPE_12,
   syncSoapEnvelopeNamespace,
@@ -32,9 +31,6 @@ export class RequestManager {
   private formHandler: RequestFormHandler;
   private editorsManager: RequestEditorsManager;
   private dataManager: RequestDataManager;
-  private storeCache: any = null;
-  private storeCacheTime: number = 0;
-  private readonly CACHE_TTL = 500; // Cache for 500ms
   private requestStateCache: Map<string, RequestStateCache> = new Map();
   private readonly REQUEST_CACHE_TTL = 5000; // Cache request state for 5 seconds
   private readonly REQUEST_CACHE_MAX = 50; // LRU bound to keep memory in check
@@ -42,6 +38,7 @@ export class RequestManager {
   private requestLoadVersion = 0;
   private currentCollectionId?: string;
   private currentMode: RequestMode = 'rest';
+  private soapValidationTimer?: number;
   private currentRestDraft: ApiRequest | null = null;
   private currentSoapDraft: ApiRequest | null = null;
   private lastRestDetailsTab = 'params';
@@ -58,7 +55,11 @@ export class RequestManager {
 
     this.dataManager = new RequestDataManager(
       (message) => this.formHandler.showError(message),
-      this.editorsManager
+      this.editorsManager,
+      (request) => {
+        if (this.soapValidationTimer !== undefined)
+          this.validateRequestState(request);
+      }
     );
   }
 
@@ -77,7 +78,11 @@ export class RequestManager {
       } else {
         this.currentRestDraft = this.cloneRequest(currentRequest);
       }
-      this.validateRequestState(currentRequest);
+      if (this.currentMode === 'soap' && updates.body) {
+        this.scheduleSoapValidation(currentRequest);
+      } else if (this.currentMode === 'soap') {
+        this.validateRequestState(currentRequest);
+      }
     }
 
     this.refreshCacheForActiveTab();
@@ -146,24 +151,20 @@ export class RequestManager {
     document.addEventListener('environment-tokens-invalidated', () => {
       this.currentRestDraft =
         clearGeneratedToken(this.currentRestDraft ?? undefined) ?? null;
-      this.invalidateStoreCache();
       this.invalidateRequestStateCache();
     });
 
     // Invalidate cache when environments or collections change
     document.addEventListener('environment-changed', () => {
-      this.invalidateStoreCache();
       this.invalidateRequestStateCache();
       void this.refreshCurrentVariableContext();
     });
 
     document.addEventListener('collection-updated', () => {
-      this.invalidateStoreCache();
       this.invalidateRequestStateCache();
     });
 
     document.addEventListener('globals-updated', () => {
-      this.invalidateStoreCache();
       this.invalidateRequestStateCache();
       void this.refreshCurrentVariableContext();
     });
@@ -212,7 +213,7 @@ export class RequestManager {
 
     formatXmlBtn?.addEventListener('click', () => {
       if (this.currentMode !== 'soap') return;
-      this.formatSoapXmlBody();
+      this.editorsManager.formatBody();
     });
   }
 
@@ -220,9 +221,7 @@ export class RequestManager {
     const currentRequest = this.dataManager.getCurrentRequest();
     if (!currentRequest || !this.currentTabId) return;
 
-    // Notify the rest of the app that this tab's protocol mode is changing.
-    // Listeners (response viewer, tabs state) clear the stale response so the
-    // user doesn't see a REST 200 OK body sitting next to a SOAP request.
+    // Stop repeated sends for the mode the user is leaving.
     const previousMode = this.currentMode;
     document.dispatchEvent(
       new CustomEvent('request-mode-changed', {
@@ -268,6 +267,9 @@ export class RequestManager {
 
     const requestForMode = this.cloneRequest(request);
     this.dataManager.setCurrentRequest(requestForMode);
+    // Publish the destination draft in the same turn as the response-slot swap.
+    // A pending send can finish while variable context is loading.
+    this.dispatchModeSwitchState(requestForMode, activeDetailsTab);
 
     const cachedState = this.currentTabId
       ? this.requestStateCache.get(this.currentTabId)
@@ -294,7 +296,6 @@ export class RequestManager {
       this.dataManager.updateCurrentRequest({});
     }
 
-    this.dispatchModeSwitchState(requestForMode, activeDetailsTab);
     this.cacheCurrentTabState(variableContext, activeDetailsTab);
 
     if (mode === 'soap') {
@@ -348,37 +349,6 @@ export class RequestManager {
     if (configUpdates.version) {
       this.syncSoapControls(nextRequest);
     }
-    this.validateRequestState(nextRequest);
-    this.refreshCacheForActiveTab();
-  }
-
-  private formatSoapXmlBody(): void {
-    const currentRequest = this.dataManager.getCurrentRequest();
-    if (!currentRequest?.body?.content) return;
-
-    const parseResult = parseXml(currentRequest.body.content);
-    if (!parseResult.valid || !parseResult.document) {
-      this.updateSoapValidationMessage(parseResult.error || 'Invalid XML body');
-      this.dataManager.setRequestValidity(
-        false,
-        parseResult.error || 'Invalid XML body'
-      );
-      return;
-    }
-
-    const formatted = prettyPrintXml(parseResult.document);
-    const nextRequest = this.cloneRequest(currentRequest);
-    nextRequest.body = {
-      ...nextRequest.body,
-      type: 'raw',
-      format: 'xml',
-      contentType: getSoapContentType(nextRequest.soap?.version || '1.2'),
-      content: formatted,
-    };
-
-    this.dataManager.setCurrentRequest(nextRequest);
-    this.dataManager.updateCurrentRequest(nextRequest);
-    this.editorsManager.loadBody(nextRequest.body);
     this.validateRequestState(nextRequest);
     this.refreshCacheForActiveTab();
   }
@@ -796,7 +766,20 @@ export class RequestManager {
     return false;
   }
 
+  private scheduleSoapValidation(request: ApiRequest): void {
+    // Send stays available while typing and validates the exact draft on demand.
+    this.dataManager.setRequestValidity(true);
+    window.clearTimeout(this.soapValidationTimer);
+    this.soapValidationTimer = window.setTimeout(() => {
+      this.soapValidationTimer = undefined;
+      if (this.dataManager.getCurrentRequest() === request)
+        this.validateRequestState(request);
+    }, 250);
+  }
+
   private validateRequestState(request: ApiRequest): void {
+    window.clearTimeout(this.soapValidationTimer);
+    this.soapValidationTimer = undefined;
     if (this.currentMode !== 'soap') {
       this.updateSoapValidationMessage('');
       this.dataManager.setRequestValidity(true);
@@ -906,17 +889,7 @@ export class RequestManager {
     collectionId?: string
   ): Promise<VariableContext> {
     try {
-      const state = await this.getCachedStore();
-      const activeEnvironment = state.activeEnvironmentId
-        ? state.environments.find(
-            (e: any) => e.id === state.activeEnvironmentId
-          )
-        : undefined;
-
-      const globals = state.globals || { variables: {} };
-      const folderVars = buildFolderVars(collectionId, state.collections);
-
-      return { activeEnvironment, globals, folderVars };
+      return await window.restbro.store.getVariableContext(collectionId);
     } catch (error) {
       console.error('Failed to load variable context:', error);
       return { globals: { variables: {} }, folderVars: {} };
@@ -1028,28 +1001,6 @@ export class RequestManager {
       if (oldestKey === undefined) break;
       this.requestStateCache.delete(oldestKey);
     }
-  }
-
-  /**
-   * Get store data with caching to reduce IPC calls during rapid tab switching
-   */
-  private async getCachedStore(): Promise<any> {
-    const now = Date.now();
-    if (this.storeCache && now - this.storeCacheTime < this.CACHE_TTL) {
-      return this.storeCache;
-    }
-
-    this.storeCache = await window.restbro.store.get();
-    this.storeCacheTime = now;
-    return this.storeCache;
-  }
-
-  /**
-   * Invalidate store cache when data changes
-   */
-  private invalidateStoreCache(): void {
-    this.storeCache = null;
-    this.storeCacheTime = 0;
   }
 
   /**

@@ -1,4 +1,4 @@
-import { ApiRequest, RequestMode } from '../../shared/types';
+import { ApiRequest, RequestMode, VariableContext } from '../../shared/types';
 
 export type EditorType =
   | 'json'
@@ -124,10 +124,4 @@ export interface RequestStateCache {
   soapDraft?: ApiRequest;
   activeDetailsTab?: string;
   timestamp: number;
-}
-
-export interface VariableContext {
-  activeEnvironment?: any;
-  globals: any;
-  folderVars: Record<string, string>;
 }

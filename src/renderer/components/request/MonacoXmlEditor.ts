@@ -4,10 +4,14 @@
  */
 
 import * as monaco from 'monaco-editor';
-import { forceInitialViewportTokenization } from './monaco-tokenization';
+import {
+  createBodyMonacoEditor,
+  forceInitialViewportTokenization,
+} from './monaco-tokenization';
+import { observeBodyEdits } from './monaco-body-edits';
 import { resetFoldingRanges } from './monaco-folding';
 import { parseXml, prettyPrintXml } from './soap-xml-helpers';
-import { defineRestbroJsonTheme } from '../../utils/monaco-restbro-theme';
+import { getRestbroMonacoTheme } from '../../utils/monaco-restbro-theme';
 import { getBodyFontSize } from '../../utils/body-font-size';
 
 export interface MonacoXmlEditorOptions {
@@ -22,7 +26,6 @@ export class MonacoXmlEditor {
   private container: HTMLElement;
   private onChange: (value: string) => void;
   private readOnly: boolean;
-  private themeChangeHandler = () => this.applyTheme();
 
   constructor(options: MonacoXmlEditorOptions) {
     this.container = options.container;
@@ -31,21 +34,14 @@ export class MonacoXmlEditor {
     this.initialize(options.value);
   }
 
-  private applyTheme(): void {
-    // Must define (not just reference) 'restbro-json': Monaco silently falls
-    // back to its LIGHT theme for an unknown name, so an XML editor opened
-    // before any JSON editor rendered on a white background. Redefining the
-    // active theme re-applies it, which also covers 'theme-changed'.
-    defineRestbroJsonTheme();
-  }
-
   private initialize(value: string): void {
-    this.applyTheme();
-
-    this.editor = monaco.editor.create(this.container, {
+    this.editor = createBodyMonacoEditor(this.container, {
       value,
       language: 'xml',
-      theme: 'restbro-json',
+      // Serialized SOAP can put an entire element on one line. Monaco's XML
+      // grammar otherwise leaves lines >= 20,000 characters entirely plain.
+      maxTokenizationLineLength: 512 * 1024,
+      theme: getRestbroMonacoTheme(),
       automaticLayout: true,
       minimap: { enabled: false },
       overviewRulerBorder: false,
@@ -60,7 +56,7 @@ export class MonacoXmlEditor {
       fontSize: getBodyFontSize(),
       lineNumbers: 'on',
       folding: true,
-      formatOnPaste: !this.readOnly,
+      formatOnPaste: false,
       readOnly: this.readOnly,
       domReadOnly: this.readOnly,
       fontFamily:
@@ -81,11 +77,11 @@ export class MonacoXmlEditor {
     // themed (avoids Monaco's white-then-colored syntax-highlight flash).
     forceInitialViewportTokenization(this.editor);
 
-    this.editor.onDidChangeModelContent(() => {
-      this.onChange(this.editor?.getValue() || '');
-    });
-
-    document.addEventListener('theme-changed', this.themeChangeHandler);
+    if (this.readOnly) {
+      this.editor.onDidChangeModelContent(() => this.onChange(this.getValue()));
+    } else {
+      observeBodyEdits(this.editor, this.onChange);
+    }
   }
 
   public getValue(): string {
@@ -178,18 +174,25 @@ export class MonacoXmlEditor {
    */
   public format(): boolean {
     if (!this.editor) return false;
-    const text = this.editor.getValue().trim();
-    if (!text) return false;
+    const text = this.editor.getValue();
+    if (!text.trim()) return false;
 
     const parsed = parseXml(text);
     if (!parsed.valid || !parsed.document) return false;
 
-    this.editor.setValue(prettyPrintXml(parsed.document));
-    return true;
+    const model = this.editor.getModel();
+    if (!model) return false;
+    const formatted = prettyPrintXml(parsed.document, text);
+    if (formatted === text) return true;
+    this.editor.pushUndoStop();
+    const applied = this.editor.executeEdits('format-xml', [
+      { range: model.getFullModelRange(), text: formatted },
+    ]);
+    this.editor.pushUndoStop();
+    return applied;
   }
 
   public dispose(): void {
-    document.removeEventListener('theme-changed', this.themeChangeHandler);
     if (this.editor) {
       this.editor.dispose();
       this.editor = null;
