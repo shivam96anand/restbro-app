@@ -154,7 +154,8 @@ export class CollectionsCore {
 
       if (
         e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement
+        e.target instanceof HTMLTextAreaElement ||
+        (e.target instanceof HTMLElement && e.target.isContentEditable)
       ) {
         return;
       }
@@ -487,7 +488,7 @@ export class CollectionsCore {
     if (collection && collection.type === 'request' && collection.request) {
       const event = new CustomEvent('open-request-in-tab', {
         detail: {
-          request: collection.request,
+          request: { ...collection.request, name: collection.name },
           // Use parentId for request-type collections so folder variable resolution can walk the parent chain
           collectionId: collection.parentId || collection.id,
         },
@@ -580,7 +581,7 @@ export class CollectionsCore {
   updateCollectionRequest(
     collectionId: string,
     updatedRequest: ApiRequest,
-    deferSave = true
+    source: 'edit' | 'save' = 'edit'
   ): void {
     // The collectionId passed might be a folder ID, so we need to find the actual request collection
     // by searching for the request by its ID
@@ -599,6 +600,12 @@ export class CollectionsCore {
       // it live (persistence alone wouldn't update the already-rendered badge).
       const methodChanged =
         requestCollection.request.method !== updatedRequest.method;
+      // Only an explicit tab save commits a tab rename. An editor snapshot
+      // can still carry the name from before a sidebar rename.
+      const name =
+        source === 'save' ? updatedRequest.name : requestCollection.name;
+      const nameChanged = requestCollection.name !== name;
+      requestCollection.name = name;
 
       // Deep-clone the merged result so the persisted collection tree never
       // shares nested references (params/headers/body/auth) with the live
@@ -607,17 +614,17 @@ export class CollectionsCore {
       requestCollection.request = cloneApiRequest({
         ...requestCollection.request,
         ...updatedRequest,
+        name,
       });
       requestCollection.updatedAt = new Date();
 
       const event = new CustomEvent('collections-changed', {
-        detail: { collections: this.collections, deferSave },
+        detail: { collections: this.collections, deferSave: source === 'edit' },
       });
       document.dispatchEvent(event);
 
-      // Re-render only when a sidebar-visible property (the method badge)
-      // changed — avoids rebuilding the tree on every URL/header/body keystroke.
-      if (methodChanged) {
+      // Refresh only the edits visible in the sidebar.
+      if (methodChanged || nameChanged) {
         this.renderCollections();
       }
     }

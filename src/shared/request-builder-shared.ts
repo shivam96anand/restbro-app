@@ -76,6 +76,32 @@ export function hasHeader(
   return Object.keys(headers).some((key) => key.toLowerCase() === target);
 }
 
+export function addAuthHeader(
+  headers: Record<string, string>,
+  auth: ApiRequest['auth'],
+  encodeBasic: (credentials: string) => string
+): void {
+  if (!auth) return;
+  const { type, config } = auth;
+  if (type === 'api-key' && config.location === 'header') {
+    const key = config.key || 'X-API-Key';
+    if (config.value && !hasHeader(headers, key)) headers[key] = config.value;
+    return;
+  }
+  if (hasHeader(headers, 'Authorization')) return;
+  if (type === 'bearer' && config.token) {
+    headers.Authorization = `Bearer ${config.token}`;
+  } else if (type === 'oauth2' && config.accessToken) {
+    headers.Authorization = `${config.headerPrefix || 'Bearer'} ${config.accessToken}`;
+  } else if (
+    type === 'basic' &&
+    typeof config.username === 'string' &&
+    typeof config.password === 'string'
+  ) {
+    headers.Authorization = `Basic ${encodeBasic(`${config.username}:${config.password}`)}`;
+  }
+}
+
 /**
  * Collects params from array or object format, plus extra params.
  * Allows empty values (e.g., ?flag=) — only requires a non-empty key.
@@ -116,6 +142,11 @@ export function collectParams(
   return merged;
 }
 
+function splitFragment(url: string): [string, string] {
+  const index = url.indexOf('#');
+  return index < 0 ? [url, ''] : [url.slice(0, index), url.slice(index)];
+}
+
 /**
  * Appends params to a URL without encoding (for template variable URLs)
  */
@@ -123,11 +154,11 @@ export function appendParamsWithoutEncoding(
   baseUrl: string,
   params: Array<{ key: string; value: string }>
 ): string {
-  const [urlWithoutHash, hash] = baseUrl.split('#');
+  const [urlWithoutHash, hash] = splitFragment(baseUrl);
   const separator = urlWithoutHash.includes('?') ? '&' : '?';
   const query = params.map(({ key, value }) => `${key}=${value}`).join('&');
   const rebuilt = `${urlWithoutHash}${separator}${query}`;
-  return hash ? `${rebuilt}#${hash}` : rebuilt;
+  return rebuilt + hash;
 }
 
 // URLSearchParams serializes using application/x-www-form-urlencoded rules,
@@ -186,27 +217,26 @@ export function buildUrlWithParams(
     return appendParamsWithoutEncoding(baseUrl, mergedParams);
   }
 
-  try {
-    const [urlWithoutHash, hash] = baseUrl.split('#');
-    const [path, queryString = ''] = urlWithoutHash.split('?');
-    const searchParams = new URLSearchParams(queryString);
+  return buildEncodedUrl(baseUrl, mergedParams);
+}
 
-    // Params override matching keys already present in the URL's query, but
-    // multiple param rows that share a key are ALL kept (?id=1&id=2), matching
-    // Postman/Insomnia. So drop each overridden key once, then append all.
-    new Set(mergedParams.map((p) => p.key)).forEach((key) =>
-      searchParams.delete(key)
-    );
-    mergedParams.forEach(({ key, value }) => {
-      searchParams.append(key, value);
-    });
+export function buildEncodedUrl(
+  baseUrl: string,
+  params: Array<{ key: string; value: string }>
+): string {
+  if (!params.length) return baseUrl;
+  const [urlWithoutHash, hash] = splitFragment(baseUrl);
+  const queryAt = urlWithoutHash.indexOf('?');
+  const path = queryAt < 0 ? urlWithoutHash : urlWithoutHash.slice(0, queryAt);
+  const query = queryAt < 0 ? '' : urlWithoutHash.slice(queryAt + 1);
+  const searchParams = new URLSearchParams(query);
 
-    const query = restoreQuerySafeChars(searchParams.toString());
-    const rebuilt = query ? `${path}?${query}` : path;
-    return hash ? `${rebuilt}#${hash}` : rebuilt;
-  } catch {
-    return appendParamsWithoutEncoding(baseUrl, mergedParams);
-  }
+  // Replace matching URL keys once, then append every enabled row in order.
+  for (const key of new Set(params.map((row) => row.key)))
+    searchParams.delete(key);
+  for (const { key, value } of params) searchParams.append(key, value);
+
+  return path + '?' + restoreQuerySafeChars(searchParams.toString()) + hash;
 }
 
 /**

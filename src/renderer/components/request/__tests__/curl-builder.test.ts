@@ -92,6 +92,38 @@ describe('curl-builder.ts', () => {
     });
   });
 
+  it('keeps embedded query punctuation when adding a parameter', () => {
+    const { url } = buildCurlParts(
+      makeRequest({
+        url: 'https://example.test/?next=/items?sort=name#one#two',
+        params: { page: '1' },
+      })
+    );
+    expect(url).toBe(
+      'https://example.test/?next=/items?sort%3Dname&page=1#one#two'
+    );
+  });
+
+  it('uses the explicit authorization header in a generated request', () => {
+    const { headerArgs } = buildCurlParts(
+      makeRequest({
+        headers: { authorization: 'fixture override' },
+        auth: { type: 'bearer', config: { token: 'fixture' } },
+      })
+    );
+    expect(headerArgs).toEqual(['authorization: fixture override']);
+  });
+
+  it('previews Basic auth with an explicitly empty password', () => {
+    expect(
+      buildCurlParts(
+        makeRequest({
+          auth: { type: 'basic', config: { username: 'sample', password: '' } },
+        })
+      ).headerArgs
+    ).toEqual(['Authorization: Basic c2FtcGxlOg==']);
+  });
+
   describe('buildCurlCommand', () => {
     it('builds a simple GET curl command', () => {
       const cmd = buildCurlCommand(makeRequest());

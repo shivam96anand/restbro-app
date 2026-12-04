@@ -3,7 +3,13 @@
  */
 
 import { Collection, ApiRequest, Environment } from '../../../shared/types';
-import { generateId, mapHttpMethod, mapAuth, sanitizeName } from './mappers';
+import {
+  generateId,
+  mapHttpMethod,
+  mapAuth,
+  sanitizeName,
+  importedQueryParams,
+} from './mappers';
 import {
   InsomniaResource,
   InsomniaWorkspace,
@@ -141,11 +147,11 @@ function mapV4Request(req: InsomniaRequest): ApiRequest {
   const url = convertInsomniaVariables(req.url || '');
 
   // Parse params
-  const params: Record<string, string> = {};
+  const params: Array<[string, string]> = [];
   if (Array.isArray(req.parameters)) {
     req.parameters.forEach((p) => {
       if (p.name && !p.disabled) {
-        params[p.name] = convertInsomniaVariables(p.value || '');
+        params.push([p.name, convertInsomniaVariables(p.value || '')]);
       }
     });
   }
@@ -201,7 +207,7 @@ function mapV4Request(req: InsomniaRequest): ApiRequest {
     name: sanitizeName(req.name),
     method,
     url,
-    params,
+    params: importedQueryParams(params),
     headers,
     body,
     auth,

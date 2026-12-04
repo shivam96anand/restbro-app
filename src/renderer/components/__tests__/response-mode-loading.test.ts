@@ -12,6 +12,7 @@ it('shows a pending send only in its originating tab and mode across navigation 
   Object.assign(manager, {
     pendingRequests: new Map(),
     viewer: {
+      suspendPrettyView: vi.fn(),
       setLargeJsonPrettySelection: vi.fn(),
       setMonacoViewStateSelection: vi.fn(),
     },

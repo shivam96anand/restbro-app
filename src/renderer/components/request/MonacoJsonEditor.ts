@@ -4,6 +4,8 @@
  */
 
 import * as monaco from 'monaco-editor';
+import { registerVariableCompletions } from './monaco-variable-completions';
+import type { VariableContext } from '../../../shared/types';
 import {
   createBodyMonacoEditor,
   forceInitialViewportTokenization,
@@ -20,6 +22,7 @@ import { getRestbroMonacoTheme } from '../../utils/monaco-restbro-theme';
 import { getBodyFontSize } from '../../utils/body-font-size';
 
 export interface MonacoJsonEditorOptions {
+  getVariableContext?: () => VariableContext;
   container: HTMLElement;
   value: string;
   onChange: (value: string) => void;
@@ -61,6 +64,9 @@ export class MonacoJsonEditor {
       );
     }
     this.initialize(options.value);
+    if (this.editor && options.getVariableContext) {
+      registerVariableCompletions(this.editor, options.getVariableContext);
+    }
   }
 
   private initialize(value: string): void {

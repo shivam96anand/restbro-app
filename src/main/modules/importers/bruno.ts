@@ -24,7 +24,12 @@
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { Collection, ApiRequest, Environment } from '../../../shared/types';
-import { generateId, mapHttpMethod, sanitizeName } from './mappers';
+import {
+  generateId,
+  mapHttpMethod,
+  sanitizeName,
+  importedQueryParams,
+} from './mappers';
 import {
   BruBlock,
   dictToRecord,
@@ -267,11 +272,15 @@ function extractHeaders(blocks: BruBlock[]): Record<string, string> {
   return dictToRecord(headers.body.entries);
 }
 
-function extractQuery(blocks: BruBlock[]): Record<string, string> {
+function extractQuery(blocks: BruBlock[]): ApiRequest['params'] {
   // Bruno uses `params:query` in newer versions and `query` in older ones.
   const block = findBlock(blocks, 'params:query') ?? findBlock(blocks, 'query');
   if (!block || block.body.kind !== 'dict') return {};
-  return dictToRecord(block.body.entries);
+  return importedQueryParams(
+    block.body.entries
+      .filter((entry) => entry.enabled)
+      .map((entry) => [entry.key, entry.value])
+  );
 }
 
 function extractRequestVars(blocks: BruBlock[]): Record<string, string> {

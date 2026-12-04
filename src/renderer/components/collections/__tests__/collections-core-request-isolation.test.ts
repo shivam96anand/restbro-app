@@ -112,6 +112,34 @@ describe('CollectionsCore.updateCollectionRequest reference isolation', () => {
     expect(stored.url).toBe('https://a.example.com');
   });
 
+  it('keeps the sidebar rename during autosave and commits an explicit tab rename on Save', () => {
+    const original: ApiRequest = {
+      id: 'clone',
+      name: 'LIST change Copy',
+      method: 'POST',
+      url: '',
+      headers: {},
+    };
+    const collection = makeRequestCollection('saved-clone', original);
+    collection.name = 'Create change';
+    seed([collection]);
+    core.updateCollectionRequest('folder', {
+      ...original,
+      url: '/createChange',
+    });
+    expect(collection.request).toMatchObject({
+      name: 'Create change',
+      url: '/createChange',
+    });
+    core.updateCollectionRequest(
+      'folder',
+      { ...collection.request!, name: 'Submit change' },
+      'save'
+    );
+    expect(collection.name).toBe('Submit change');
+    expect(collection.request?.name).toBe('Submit change');
+  });
+
   it('keeps two sibling requests fully independent', () => {
     const reqA: ApiRequest = {
       id: 'req-a',

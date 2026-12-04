@@ -1,4 +1,5 @@
 import { ApiRequest } from '../../../shared/types';
+import { addAuthHeader } from '../../../shared/request-builder-shared';
 
 // Re-export shared utilities (single source of truth)
 export {
@@ -35,40 +36,13 @@ export function buildHeaders(request: ApiRequest): Record<string, string> {
     }
   }
 
-  if (request.auth?.type === 'oauth2' && request.auth.config.accessToken) {
-    const headerPrefix = request.auth.config.headerPrefix || 'Bearer';
-    cleanHeaders['Authorization'] =
-      `${headerPrefix} ${request.auth.config.accessToken}`;
-  }
-
-  if (request.auth?.type === 'bearer' && request.auth.config.token) {
-    cleanHeaders['Authorization'] = `Bearer ${request.auth.config.token}`;
-  }
-
-  if (
-    request.auth?.type === 'api-key' &&
-    request.auth.config.location === 'header'
-  ) {
-    const key = request.auth.config.key || 'X-API-Key';
-    if (request.auth.config.value) {
-      cleanHeaders[key] = request.auth.config.value;
-    }
-  }
-
-  if (
-    request.auth?.type === 'basic' &&
-    request.auth.config.username &&
-    request.auth.config.password
-  ) {
-    const credentials = `${request.auth.config.username}:${request.auth.config.password}`;
-    const encoded = btoa(
-      new Uint8Array(new TextEncoder().encode(credentials)).reduce(
-        (data, byte) => data + String.fromCharCode(byte),
-        ''
-      )
-    );
-    cleanHeaders['Authorization'] = `Basic ${encoded}`;
-  }
+  addAuthHeader(cleanHeaders, request.auth, (credentials) =>
+    btoa(
+      Array.from(new TextEncoder().encode(credentials), (byte) =>
+        String.fromCharCode(byte)
+      ).join('')
+    )
+  );
 
   return cleanHeaders;
 }

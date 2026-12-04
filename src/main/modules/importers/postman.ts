@@ -9,6 +9,7 @@ import {
   mapAuth,
   sanitizeName,
   mapVariablesWithSecrets,
+  importedQueryParams,
 } from './mappers';
 
 interface PostmanCollection {
@@ -186,7 +187,7 @@ function mapPostmanRequest(
 
   // Parse URL
   let urlString = '';
-  const params: Record<string, string> = {};
+  const params: Array<[string, string]> = [];
 
   if (typeof req.url === 'string') {
     urlString = req.url;
@@ -196,7 +197,7 @@ function mapPostmanRequest(
     if (req.url.query) {
       req.url.query.forEach((q) => {
         if (q.key && (q.disabled === undefined || q.disabled === false)) {
-          params[q.key] = q.value || '';
+          params.push([q.key, q.value || '']);
         }
       });
     }
@@ -266,7 +267,7 @@ function mapPostmanRequest(
     name: sanitizeName(name),
     method,
     url: urlString,
-    params,
+    params: importedQueryParams(params),
     headers,
     body,
     auth: auth.type === 'none' ? undefined : auth,

@@ -141,18 +141,13 @@ class LoadTestExporter {
       const status = sample.status?.toString() || '';
       const durationMs = sample.durationMs.toString();
       const bytes = sample.bytes?.toString() || '';
-      const error = sample.error ? `"${sample.error.replace(/"/g, '""')}"` : '';
+      const error = sample.error || '';
 
-      return [
-        runId,
-        timestamp,
-        method,
-        url,
-        status,
-        durationMs,
-        bytes,
-        error,
-      ].join(',');
+      return [runId, timestamp, method, url, status, durationMs, bytes, error]
+        .map((value) =>
+          /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value
+        )
+        .join(',');
     });
 
     return [headers.join(','), ...rows].join('\n');

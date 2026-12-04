@@ -68,7 +68,7 @@ Existing behaviour you must not casually change:
 - **Networking** — requests run through Node `http`/`https` in
   `request-builder.ts` / `request-manager.ts`, never renderer `fetch`.
   Variable precedence is **request > environment > folder chain (nearest
-  ancestor wins) > globals** (`variables.ts`). Never override a user-supplied
+  ancestor wins) > globals**. Source-qualified references (`{{@env.name}}`, `{{@folder.name}}`, `{{@global.name}}`) select exactly that scope. Main and renderer share `src/shared/template-variables.ts`. Never override a user-supplied
   header; auto-set `Content-Type`/`Content-Length` only when absent.
   Cancellation is keyed by request id.
 - **OAuth** — `oauth.ts` owns shared exchanges and cancellation by request id;

@@ -19,6 +19,40 @@ function editorFor(startLineNumber: number, endLineNumber: number) {
 }
 
 describe('initial body highlighting', () => {
+  it.each(['json', 'xml'])(
+    'shows Unicode verbatim and silences edit attempts in a read-only %s response',
+    (language) => {
+      const dispose = vi.fn();
+      const getContribution = vi.fn().mockReturnValue({ dispose });
+      vi.mocked(monaco.editor.create).mockReturnValue({
+        getContribution,
+      } as never);
+      const value = '4 – Niedrig';
+      createBodyMonacoEditor({} as HTMLElement, {
+        value,
+        language,
+        readOnly: true,
+      });
+      expect(monaco.editor.create).toHaveBeenLastCalledWith(
+        {},
+        {
+          value,
+          language,
+          readOnly: true,
+          unicodeHighlight: {
+            ambiguousCharacters: false,
+            invisibleCharacters: false,
+            nonBasicASCII: false,
+          },
+        }
+      );
+      expect(getContribution).toHaveBeenCalledWith(
+        'editor.contrib.readOnlyMessageController'
+      );
+      expect(dispose).toHaveBeenCalledOnce();
+    }
+  );
+
   it('keeps grammars for tall pretty bodies and restores default settings for future editors', () => {
     const editor = { updateOptions: vi.fn() };
     vi.mocked(monaco.editor.create).mockReturnValue(editor as never);

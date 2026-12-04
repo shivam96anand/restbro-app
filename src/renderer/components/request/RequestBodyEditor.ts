@@ -109,13 +109,15 @@ export class RequestBodyEditor {
     this.folderVars = folderVars;
 
     addVariableTooltips(this.textarea, activeEnvironment, globals, folderVars);
-    setupAutocomplete(this.textarea, () => ({
-      activeEnvironment: this.activeEnvironment,
-      globals: this.globals ?? { variables: {} },
-      folderVars: this.folderVars ?? {},
-    }));
+    setupAutocomplete(this.textarea, this.getVariableContext);
     this.updateHighlighting();
   }
+
+  private readonly getVariableContext = () => ({
+    activeEnvironment: this.activeEnvironment,
+    globals: this.globals ?? { variables: {} },
+    folderVars: this.folderVars ?? {},
+  });
 
   private initialize(): void {
     this.setupDOM();
@@ -298,6 +300,7 @@ export class RequestBodyEditor {
     if (selection === 'json') {
       this.monacoEditor = new MonacoJsonEditor({
         container: monacoContainer,
+        getVariableContext: this.getVariableContext,
         value: content,
         onChange: (value) => this.emitTextChange(value),
         onValidityChange: (valid, error, empty) =>
@@ -311,6 +314,7 @@ export class RequestBodyEditor {
     } else if (selection === 'xml') {
       this.monacoXmlEditor = new MonacoXmlEditor({
         container: monacoContainer,
+        getVariableContext: this.getVariableContext,
         value: content,
         onChange: (value) => this.emitTextChange(value),
       });
@@ -630,6 +634,7 @@ export class RequestBodyEditor {
       keyInput.placeholder = 'Key';
       keyInput.setAttribute('aria-label', `Field ${index + 1} key`);
       keyInput.value = field.key;
+      setupAutocomplete(keyInput, this.getVariableContext);
       keyInput.addEventListener('input', () => {
         this.formDataFields[index].key = keyInput.value;
         this.emitFormDataChange();
@@ -713,6 +718,7 @@ export class RequestBodyEditor {
       valueInput.placeholder = 'Value';
       valueInput.setAttribute('aria-label', `Field ${index + 1} value`);
       valueInput.value = field.value;
+      setupAutocomplete(valueInput, this.getVariableContext);
       valueInput.addEventListener('input', () => {
         this.formDataFields[index].value = valueInput.value;
         this.emitFormDataChange();

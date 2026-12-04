@@ -3,7 +3,12 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { TabsStateManager } from '../tabs-state-manager';
-import { ApiRequest, ApiResponse, RequestTab } from '../../../../shared/types';
+import {
+  ApiRequest,
+  ApiResponse,
+  Collection,
+  RequestTab,
+} from '../../../../shared/types';
 
 // Mock confirm-dialog — always confirm by default
 vi.mock('../../../utils/confirm-dialog', () => ({
@@ -497,6 +502,10 @@ describe('TabsStateManager', () => {
       tsm.duplicateTab(tabId);
       expect(tsm.getTabs()).toHaveLength(2);
       expect(tsm.getTabs()[1].name).toContain('(Copy)');
+      expect(tsm.getActiveTab()!.request.name).toBe(tsm.getActiveTab()!.name);
+      expect(tsm.getActiveTab()!.restDraft!.name).toBe(
+        tsm.getActiveTab()!.name
+      );
     });
 
     it('gives the duplicate a new request id', () => {
@@ -547,6 +556,52 @@ describe('TabsStateManager', () => {
   });
 
   describe('setTabs', () => {
+    it('repairs a restored clone title by request ID and keeps its edited body and response', () => {
+      const stale = makeRequest({ name: 'LIST change Copy' });
+      const response = makeResponse('{"priority":"4 – Niedrig"}');
+      const owner: Collection = {
+        id: 'copy',
+        parentId: 'folder',
+        type: 'request',
+        name: 'Create change',
+        request: stale,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      const tab: RequestTab = {
+        id: 'tab',
+        collectionId: 'folder',
+        name: stale.name,
+        isModified: true,
+        request: { ...stale, method: 'POST' },
+        restDraft: { ...stale, body: { type: 'raw', content: 'edited draft' } },
+        soapDraft: { ...stale },
+        response,
+      };
+      tsm.setTabs([tab], tab.id, [owner]);
+      expect(tsm.getActiveTab()).toMatchObject({
+        name: owner.name,
+        request: { name: owner.name, method: 'POST' },
+        restDraft: { name: owner.name, body: tab.restDraft!.body },
+        soapDraft: { name: owner.name },
+        isModified: true,
+        response,
+      });
+
+      tsm.updateTabNameForRequest(stale.id, 'Renamed again');
+      tsm.updateTabByRequestId(stale.id, { request: stale, soapDraft: stale });
+      expect(tsm.getActiveTab()).toMatchObject({
+        name: 'Renamed again',
+        request: { name: 'Renamed again' },
+        restDraft: { name: 'Renamed again' },
+        soapDraft: { name: 'Renamed again' },
+      });
+
+      tsm.renameTab(tab.id, 'My pending rename');
+      tsm.setTabs(tsm.getTabs(), tab.id, [owner]);
+      expect(tsm.getActiveTab()!.name).toBe('My pending rename');
+    });
+
     it('restores tabs with drafts', () => {
       const tabs: RequestTab[] = [
         {

@@ -6,6 +6,7 @@ vi.mock('electron', async () => import('../../../__mocks__/electron'));
 vi.mock('../request-manager', () => ({
   requestManager: {
     sendRequest: vi.fn(),
+    cancelRequest: vi.fn(),
   },
 }));
 
@@ -209,6 +210,59 @@ describe('loadtest-engine.ts', () => {
       expect(storedConfig!.rpm).toBe(60);
       expect(storedConfig!.durationSec).toBe(5);
     });
+  });
+
+  it('emits one complete summary for a single scheduled request', async () => {
+    const summaries: LoadTestSummary[] = [];
+    engine.on('summary', (summary) => summaries.push(summary));
+    await engine.startLoadTest(createConfig({ rpm: 60, durationSec: 1 }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0]).toMatchObject({ sent: 1, completed: 1, success: 1 });
+  });
+
+  it('does not send more traffic or emit another summary after cancellation', async () => {
+    const summaries: LoadTestSummary[] = [];
+    engine.on('summary', (summary) => summaries.push(summary));
+    const { runId } = await engine.startLoadTest(
+      createConfig({ rpm: 600, durationSec: 2 })
+    );
+    await vi.advanceTimersByTimeAsync(200);
+    await engine.cancelLoadTest(runId);
+    const sent = vi.mocked(requestManager.sendRequest).mock.calls.length;
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(requestManager.sendRequest).toHaveBeenCalledTimes(sent);
+    expect(summaries).toHaveLength(1);
+  });
+
+  it('cancels every in-flight sample by its own id and forwards the run timeout', async () => {
+    const pending = new Map<string, (reason: Error) => void>();
+    vi.mocked(requestManager.sendRequest).mockImplementation(
+      (request) =>
+        new Promise((_resolve, reject) => pending.set(request.id, reject))
+    );
+    vi.mocked(requestManager.cancelRequest).mockImplementation((id) => {
+      pending.get(id)?.(new Error('Request cancelled'));
+      return pending.delete(id);
+    });
+    const summary = vi.fn();
+    engine.on('summary', summary);
+    const { runId } = await engine.startLoadTest(
+      createConfig({ rpm: 600, durationSec: 2, requestTimeoutMs: 1500 })
+    );
+    await vi.advanceTimersByTimeAsync(350);
+    expect(pending.size).toBe(3);
+    expect(requestManager.sendRequest).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ timeoutMs: 1500 })
+    );
+    await engine.cancelLoadTest(runId);
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(pending.size).toBe(0);
+    expect(summary).toHaveBeenCalledTimes(1);
+    expect(summary).toHaveBeenCalledWith(
+      expect.objectContaining({ sent: 3, completed: 3 })
+    );
   });
 
   describe('cancellation timing', () => {

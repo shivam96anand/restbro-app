@@ -142,9 +142,6 @@ class RestbroRenderer {
     // Initialize synchronous managers (fast, no I/O)
     this.themeManager.initialize();
     this.appManager.initialize();
-    // Register the OS file-open bridge early (before the async inits below) so
-    // an "Open with Restbro" on a .json/.md/etc. is never missed on cold start.
-    this.setupNotepadFileOpen();
     this.tabsManager.initialize();
     this.collectionsManager.initialize();
     this.requestManager.initialize();
@@ -181,6 +178,7 @@ class RestbroRenderer {
 
     // Load initial state after all managers are initialized
     await this.loadInitialState();
+    this.setupNotepadFileOpen();
     await this.themeOnboarding.maybeShow();
     this.bindThemeButton();
     this.bindSettingsButton();
@@ -197,7 +195,11 @@ class RestbroRenderer {
       this.themeManager.setTheme(state.theme);
       this.appManager.setNavOrder(state.navOrder);
       await this.collectionsManager.setCollections(state.collections);
-      this.tabsManager.setTabs(state.openTabs, state.activeTabId);
+      this.tabsManager.setTabs(
+        state.openTabs,
+        state.activeTabId,
+        state.collections
+      );
       this.historyManager.setHistory((state as any).history || []);
       this.lastQueuedHistory = this.historyManager.getHistory();
       this.historyManager.setClearedResponses(
@@ -331,23 +333,31 @@ class RestbroRenderer {
    * there (the Notepad initializes on demand via openPath()).
    */
   private setupNotepadFileOpen(): void {
-    const open = (filePath: string): void => {
-      document.dispatchEvent(
-        new CustomEvent('switch-to-tab', { detail: { tab: 'notepad' } })
-      );
-      void this.notepadManager.openPath(filePath);
+    let opening = Promise.resolve();
+    const drain = (): void => {
+      opening = opening
+        .then(async () => {
+          const files = await window.restbro.notepad.getPendingFiles();
+          for (const file of files) {
+            document.dispatchEvent(
+              new CustomEvent('switch-to-tab', { detail: { tab: 'notepad' } })
+            );
+            await this.notepadManager.openPath(file);
+          }
+        })
+        .catch(() => {
+          document.dispatchEvent(
+            new CustomEvent('show-toast', {
+              detail: {
+                type: 'error',
+                message: 'Could not open the requested file.',
+              },
+            })
+          );
+        });
     };
-    // Runtime: the OS hands us a file while the app is already running.
-    window.restbro.notepad.onFileOpened((filePath) => open(filePath));
-    // Cold start: drain files queued before the renderer was ready.
-    void (async () => {
-      try {
-        const files = await window.restbro.notepad.getPendingFiles();
-        files.forEach(open);
-      } catch {
-        // Best-effort; the pending-files API may be unavailable.
-      }
-    })();
+    window.restbro.notepad.onFilesAvailable(drain);
+    drain();
   }
 
   private bindThemeButton(): void {

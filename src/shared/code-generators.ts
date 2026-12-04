@@ -137,20 +137,12 @@ function generateJsAxios(req: CodeGenRequest): string {
   const lines: string[] = [];
   const hasBody = Boolean(req.body);
   const headerEntries = Object.entries(req.headers);
-  const methodLower = req.method.toLowerCase();
-
   lines.push("const axios = require('axios');");
   lines.push('');
-
-  if (hasBody) {
-    lines.push(
-      `const response = await axios.${methodLower}('${escapeJs(req.url)}', '${escapeJs(req.body!)}', {`
-    );
-  } else {
-    lines.push(
-      `const response = await axios.${methodLower}('${escapeJs(req.url)}', {`
-    );
-  }
+  lines.push('axios.request({');
+  lines.push(`  method: '${escapeJs(req.method)}',`);
+  lines.push(`  url: '${escapeJs(req.url)}',`);
+  if (hasBody) lines.push(`  data: '${escapeJs(req.body!)}',`);
 
   if (headerEntries.length > 0) {
     lines.push('  headers: {');
@@ -160,9 +152,9 @@ function generateJsAxios(req: CodeGenRequest): string {
     lines.push('  },');
   }
 
-  lines.push('});');
-  lines.push('');
-  lines.push('console.log(response.data);');
+  lines.push('})');
+  lines.push('  .then(response => console.log(response.data))');
+  lines.push('  .catch(error => console.error(error));');
 
   return lines.join('\n');
 }

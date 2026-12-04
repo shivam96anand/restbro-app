@@ -13,7 +13,12 @@
  */
 
 import { Collection, ApiRequest, Environment } from '../../../shared/types';
-import { generateId, mapHttpMethod, sanitizeName } from './mappers';
+import {
+  generateId,
+  mapHttpMethod,
+  sanitizeName,
+  importedQueryParams,
+} from './mappers';
 
 interface ThunderHeader {
   name: string;
@@ -109,16 +114,16 @@ export function isThunderClientEnvironment(data: any): boolean {
   );
 }
 
-function tcKvToRecord(
+function tcEntries(
   items?: ThunderHeader[] | ThunderParam[]
-): Record<string, string> {
-  const out: Record<string, string> = {};
+): Array<[string, string]> {
+  const out: Array<[string, string]> = [];
   if (!Array.isArray(items)) return out;
   for (const it of items as Array<ThunderHeader | ThunderParam>) {
     if (!it || !it.name) continue;
     if ((it as ThunderHeader).isDisabled) continue;
     if ((it as ThunderParam).isPath) continue; // path params handled via URL substitution
-    out[it.name] = it.value ?? '';
+    out.push([it.name, it.value ?? '']);
   }
   return out;
 }
@@ -230,8 +235,8 @@ function tcRequestToNode(req: ThunderRequest, parentId: string): Collection {
     name: sanitizeName(req.name),
     method: mapHttpMethod(req.method),
     url: req.url ?? '',
-    params: tcKvToRecord(req.params),
-    headers: tcKvToRecord(req.headers),
+    params: importedQueryParams(tcEntries(req.params)),
+    headers: Object.fromEntries(tcEntries(req.headers)),
     body: tcMapBody(req.body),
     auth: tcMapAuth(req.auth),
   };

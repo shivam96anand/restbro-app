@@ -7,7 +7,12 @@
  */
 
 import { Collection, ApiRequest, Environment } from '../../../shared/types';
-import { generateId, mapHttpMethod, sanitizeName } from './mappers';
+import {
+  generateId,
+  mapHttpMethod,
+  sanitizeName,
+  importedQueryParams,
+} from './mappers';
 
 interface HarHeader {
   name: string;
@@ -79,16 +84,6 @@ function harHeadersToRecord(headers?: HarHeader[]): Record<string, string> {
     const lower = h.name.toLowerCase();
     if (lower === 'content-length') continue;
     out[h.name] = h.value ?? '';
-  }
-  return out;
-}
-
-function harQueryToRecord(qs?: HarHeader[]): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!Array.isArray(qs)) return out;
-  for (const q of qs) {
-    if (!q || !q.name) continue;
-    out[q.name] = q.value ?? '';
   }
   return out;
 }
@@ -177,7 +172,11 @@ export function mapHarDocument(data: HarFile): {
       ),
       method: mapHttpMethod(r.method),
       url: r.url,
-      params: harQueryToRecord(r.queryString),
+      params: importedQueryParams(
+        (Array.isArray(r.queryString) ? r.queryString : [])
+          .filter((q) => q?.name)
+          .map((q) => [q.name, q.value ?? ''])
+      ),
       headers: harHeadersToRecord(r.headers),
       body: mapPostData(r.postData),
     };

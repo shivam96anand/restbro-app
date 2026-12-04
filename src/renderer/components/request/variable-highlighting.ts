@@ -150,13 +150,13 @@ export function addVariableHighlighting(
     varSpan.textContent = text.substring(variable.start, variable.end);
 
     // Resolve variable to determine if it's defined
-    const { value, source } = resolveVariable(
+    const { value, source, secret } = resolveVariable(
       variable.name,
       activeEnvironment,
       globals,
       folderVars
     );
-    if (!value) {
+    if (value === undefined) {
       varSpan.classList.add('undefined');
     }
 
@@ -192,7 +192,9 @@ export function addVariableHighlighting(
         variable.name,
         value,
         source,
-        handleCopy
+        handleCopy,
+        undefined,
+        secret
       );
       setGlobalTooltip(tooltip);
       document.body.appendChild(tooltip);

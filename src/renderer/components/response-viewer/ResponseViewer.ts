@@ -7,7 +7,11 @@ import { parseXml, prettyPrintXml } from '../request/soap-xml-helpers';
 import { expandResponsePanel } from './fullscreen-response';
 import { openFullscreenXml } from './fullscreen-xml';
 import { BodyStats } from './response-text';
-import { ResponseTextClient } from './response-text-client';
+import { PrettyResponseCache } from './pretty-response-cache';
+import {
+  BACKGROUND_TEXT_THRESHOLD,
+  ResponseTextClient,
+} from './response-text-client';
 import { RawResponseEditor } from './RawResponseEditor';
 import { showJsonExportModal } from '../export-modal';
 import { formatResponseTimestamp } from '../../utils/format-timestamp';
@@ -35,6 +39,13 @@ export class ResponseViewer {
   private formattedXml: string | null = null;
   private rawEditor: RawResponseEditor | null = null;
   private largeBody = false;
+  private readonly prettyCache = new PrettyResponseCache();
+  private displayedMode: RequestMode = 'rest';
+  private readonly prunePrettyViews = (event: Event): void => {
+    const tabs = (event as CustomEvent<{ tabs?: { id: string }[] }>).detail
+      ?.tabs;
+    if (tabs) this.prettyCache.keepTabs(new Set(tabs.map((tab) => tab.id)));
+  };
   private modeRevision = 0;
   private closeFullscreen?: () => void;
   private detectedJsonBody = false;
@@ -60,6 +71,7 @@ export class ResponseViewer {
   ) {
     this.container = container;
     this.ensureResponseSections();
+    document.addEventListener('tabs-changed', this.prunePrettyViews);
     document.addEventListener(
       BODY_FONT_SIZE_CHANGED_EVENT,
       this.onFontSizeChanged
@@ -169,6 +181,39 @@ export class ResponseViewer {
     }
   }
 
+  public suspendPrettyView(): void {
+    const host = this.container.querySelector<HTMLElement>(
+      '#response-monaco-json-container'
+    );
+    if (
+      !this.textClient ||
+      !this.bodyStats ||
+      !this.monacoEditor ||
+      !host ||
+      !this.formattedJson ||
+      this.currentRawBody === null ||
+      this.currentResponseTimestamp === null ||
+      (!this.largeBody &&
+        this.currentRawBody.length < BACKGROUND_TEXT_THRESHOLD)
+    )
+      return;
+    this.clearJsonPathTracking();
+    host.remove();
+    this.prettyCache.store(`${this.displayedMode}:${this.currentRequestId}`, {
+      tabId: this.currentRequestId,
+      timestamp: this.currentResponseTimestamp,
+      raw: this.currentRawBody,
+      client: this.textClient,
+      formatted: this.formattedJson,
+      stats: this.bodyStats,
+      large: this.largeBody,
+      editor: this.monacoEditor,
+      host,
+    });
+    this.monacoEditor = null;
+    this.textClient = null;
+  }
+
   public async displayResponse(
     response: ApiResponse,
     requestMode: RequestMode = 'rest'
@@ -176,6 +221,7 @@ export class ResponseViewer {
     this.textClient?.dispose();
     this.disposeEditors();
     this.modeRevision++;
+    this.displayedMode = requestMode;
     this.currentResponseTimestamp = response.timestamp;
     this.currentRawBody = response.body ?? '';
     this.viewMode = 'pretty';
@@ -185,13 +231,45 @@ export class ResponseViewer {
     this.bodyStats = null;
     this.currentFormatter = null;
     this.detectedJsonBody = false;
-    const client = new ResponseTextClient(this.currentRawBody);
-    this.textClient = client;
 
     this.updateResponseHeaders(response);
     this.updateResponseCookies(response);
     this.updateResponseMeta(response);
     this.updateTruncationBanner(response);
+    const cached = this.prettyCache.take(
+      `${requestMode}:${this.currentRequestId}`,
+      response.timestamp,
+      this.currentRawBody
+    );
+    if (cached) {
+      const host = this.container.querySelector<HTMLElement>('#response-body');
+      if (
+        host &&
+        (!cached.large ||
+          this.largeJsonPrettySelections.get(this.currentRequestId) ===
+            response.timestamp)
+      ) {
+        this.textClient = cached.client;
+        this.largeBody = cached.large;
+        this.currentFormatter = 'json';
+        this.detectedJsonBody = true;
+        this.currentSoapFault = false;
+        this.updateSoapFaultBadge(false);
+        this.formattedJson = cached.formatted;
+        this.monacoEditor = cached.editor;
+        host.replaceChildren(cached.host);
+        cached.editor.getEditor()?.layout();
+        this.tryRestoreMonacoViewState();
+        this.bodyStats = cached.stats;
+        this.emitModeChanged();
+        this.afterBodyRendered();
+        return;
+      }
+      cached.editor.dispose();
+      cached.client.dispose();
+    }
+    const client = new ResponseTextClient(this.currentRawBody);
+    this.textClient = client;
     const stats = client.run({ type: 'stats' });
     const size = Math.max(response.size || 0, response.body?.length ?? 0);
     const threshold = ResponseViewer.LARGE_BODY_THRESHOLD_BYTES;
@@ -296,16 +374,26 @@ export class ResponseViewer {
         : this.detectedJsonBody
           ? 'json'
           : 'plain';
-      this.viewMode = 'raw';
-      this.setupRawView(bodyElement, response.body);
       this.updateSoapFaultBadge(false);
-      this.emitModeChanged();
       if (
         this.detectedJsonBody &&
         this.largeJsonPrettySelections.get(this.currentRequestId) ===
           response.timestamp
-      )
-        await this.setViewMode('pretty');
+      ) {
+        // A cold restore (restart or an evicted view) goes straight to Pretty.
+        bodyElement.replaceChildren();
+        const formatted = await client.run({ type: 'pretty' });
+        if (client !== this.textClient) return;
+        if (formatted != null) {
+          this.formattedJson = formatted;
+          this.setupJsonViewer(bodyElement, formatted);
+          this.emitModeChanged();
+          return;
+        }
+      }
+      this.viewMode = 'raw';
+      this.setupRawView(bodyElement, response.body);
+      this.emitModeChanged();
       return;
     }
 
@@ -1522,6 +1610,8 @@ export class ResponseViewer {
   }
 
   public destroy(): void {
+    document.removeEventListener('tabs-changed', this.prunePrettyViews);
+    this.prettyCache.keepTabs(new Set());
     document.removeEventListener(
       BODY_FONT_SIZE_CHANGED_EVENT,
       this.onFontSizeChanged

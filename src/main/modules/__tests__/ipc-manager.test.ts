@@ -137,6 +137,8 @@ import { executeCurl, cancelCurl } from '../curl-executor';
 import { updateManager } from '../update-manager';
 import { ipcManager } from '../ipc-manager';
 import { prepareSwaggerPreview } from '../notepad-swagger-preview';
+import { notepadIpc } from '../notepad-ipc';
+import { windowManager } from '../window-manager';
 import { approvedPaths } from '../approved-paths';
 import { IPC_CHANNELS } from '../../../shared/ipc';
 import { Collection, AppState } from '../../../shared/types';
@@ -1082,6 +1084,34 @@ describe('ipc-manager.ts', () => {
   });
 
   describe('notepad handlers', () => {
+    it('keeps OS file requests until Notepad asks, even after the window has loaded', () => {
+      const file = '/tmp/service-swagger.yaml';
+      const drain = getHandler(IPC_CHANNELS.NOTEPAD_GET_PENDING_FILES)!;
+      const win = {
+        isMinimized: () => false,
+        show: vi.fn(),
+        focus: vi.fn(),
+        webContents: {
+          isLoading: () => false,
+          isLoadingMainFrame: () => false,
+          send: vi.fn(),
+        },
+      };
+      vi.spyOn(windowManager, 'getMainWindow')
+        .mockReturnValueOnce(null)
+        .mockReturnValueOnce(win as unknown as Electron.BrowserWindow);
+
+      notepadIpc.queueOpenFile(file);
+      notepadIpc.queueOpenFile('/tmp/second.yaml');
+
+      expect(win.webContents.send).toHaveBeenCalledWith(
+        IPC_CHANNELS.NOTEPAD_FILES_AVAILABLE
+      );
+      expect(drain()).toEqual([file, '/tmp/second.yaml']);
+      expect(approvedPaths.hasFile(file)).toBe(true);
+      expect(drain()).toEqual([]);
+    });
+
     it('notepad:save-file saves content to file', async () => {
       const handler = getHandler(IPC_CHANNELS.NOTEPAD_SAVE_FILE)!;
       const result = await handler(

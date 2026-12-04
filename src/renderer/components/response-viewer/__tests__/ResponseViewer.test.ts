@@ -2,6 +2,7 @@
  * @vitest-environment jsdom
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { ResponseTextClient } from '../response-text-client';
 import { ResponseViewer } from '../ResponseViewer';
 
 // Mock Monaco editors since they need a full browser environment
@@ -284,6 +285,39 @@ describe('large, single-line inventory responses', () => {
     );
     viewer.clear();
     expect(viewer.getJsonText()).toBe(null);
+  });
+
+  it('restores the same formatted editor synchronously without mounting Raw or reformatting', async () => {
+    const payload = { ...response('{"value":42}'), size: 3 * 1024 * 1024 };
+    viewer.setRequestId('large');
+    await viewer.displayResponse(payload);
+    await viewer.setViewMode('pretty');
+    const editor = document.querySelector('#response-monaco-json-container')!;
+    viewer.suspendPrettyView();
+    viewer.setRequestId('other');
+    await viewer.displayResponse(response('{"other":1}'));
+    viewer.setRequestId('large');
+    const run = vi.spyOn(ResponseTextClient.prototype, 'run');
+    try {
+      const restored = viewer.displayResponse({ ...payload });
+      expect(document.querySelector('#response-monaco-json-container')).toBe(
+        editor
+      );
+      expect(document.querySelector('.large-json-notice')).toBeNull();
+      await restored;
+      expect(
+        run.mock.calls.filter(([command]) => command.type === 'pretty')
+      ).toHaveLength(0);
+      viewer.suspendPrettyView();
+      await viewer.displayResponse({ ...payload, body: '{"value":43}' });
+      expect(viewer.getJsonText()).toContain('43');
+      expect(
+        document.querySelector('#response-monaco-json-container')
+      ).not.toBe(editor);
+    } finally {
+      run.mockRestore();
+      viewer.destroy();
+    }
   });
 
   it('remembers switching a large response back to Raw when it reopens', async () => {

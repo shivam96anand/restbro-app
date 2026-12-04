@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { RequestBuilder } from '../../request-builder';
+
 import { detectAndParse, generatePreview, parseJsonFile } from '../index';
 
 describe('importers/index.ts', () => {
@@ -147,6 +149,88 @@ describe('importers/index.ts', () => {
     it('returns empty environments for unknown format', () => {
       const result = detectAndParse({});
       expect(result.environments).toEqual([]);
+    });
+  });
+
+  describe('repeated query parameters', () => {
+    const url = 'https://example.test/items';
+    const request = { name: 'Filter', method: 'GET', url };
+    const query = ['one', 'two'].map((value) => ({
+      key: 'tag',
+      name: 'tag',
+      value,
+    }));
+    it.each([
+      [
+        'Postman',
+        {
+          info: {
+            name: 'QA',
+            schema:
+              'https://schema.getpostman.com/json/collection/v2.1.0/collection.json',
+          },
+          item: [
+            {
+              name: 'Filter',
+              request: {
+                ...request,
+                url: { raw: url + '?tag=one&tag=two', query },
+              },
+            },
+          ],
+        },
+      ],
+      [
+        'HAR',
+        { log: { entries: [{ request: { ...request, queryString: query } }] } },
+      ],
+      [
+        'Insomnia v4',
+        {
+          __export_format: 4,
+          resources: [
+            { _id: 'wrk', _type: 'workspace', name: 'QA' },
+            {
+              ...request,
+              _id: 'req',
+              _type: 'request',
+              parentId: 'wrk',
+              parameters: query,
+            },
+          ],
+        },
+      ],
+      [
+        'Insomnia v5',
+        {
+          type: 'insomnia.exportv5',
+          collection: [{ ...request, parameters: query }],
+        },
+      ],
+      [
+        'Hoppscotch',
+        {
+          name: 'QA',
+          folders: [],
+          requests: [{ ...request, endpoint: url, params: query }],
+        },
+      ],
+      [
+        'Thunder Client',
+        {
+          clientName: 'Thunder Client',
+          requests: [{ ...request, params: query }],
+        },
+      ],
+    ])('sends both values in order after importing %s', (_, fixture) => {
+      let node = detectAndParse(fixture).rootFolder!;
+      while (!node.request) node = node.children![0];
+      const req = node.request;
+      expect(
+        new URL(
+          RequestBuilder.buildUrlWithParams(req.url, req.params)
+        ).searchParams.getAll('tag')
+      ).toEqual(['one', 'two']);
     });
   });
 

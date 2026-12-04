@@ -217,6 +217,7 @@ export class ResponseManager {
     response?: ApiResponse,
     viewState?: ResponseViewState
   ): Promise<void> {
+    this.viewer.suspendPrettyView();
     this.viewer.setLargeJsonPrettySelection(
       this.currentRequestId,
       viewState?.largeJsonPrettyResponseTimestamp

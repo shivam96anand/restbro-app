@@ -11,6 +11,7 @@ import {
 import { requestManager } from './request-manager';
 import { storeManager } from './store-manager';
 import { ensureRequestOAuth } from './request-oauth';
+import { oauthManager } from './oauth';
 import { canReuseOAuthToken } from '../../shared/oauth-token-state';
 import { buildFolderVars, composeFinalRequest } from './variables';
 
@@ -35,14 +36,14 @@ interface ActiveRun {
   scheduled: number;
   sent: number;
   completed: number;
-  inFlight: number;
+  inFlight: Set<string>;
   startedAt: number;
-  cancelled: boolean;
-  tokenBucket: number;
+  phase: 'running' | 'draining' | 'cancelled' | 'finished';
   resolvedRequest?: ApiRequest;
   oauthRefreshPromise?: Promise<ApiRequest>;
   timer?: NodeJS.Timeout;
   progressTimer?: NodeJS.Timeout;
+  deadline?: NodeJS.Timeout;
 }
 
 class LoadTestEngine extends EventEmitter {
@@ -66,134 +67,88 @@ class LoadTestEngine extends EventEmitter {
       scheduled: 0,
       sent: 0,
       completed: 0,
-      inFlight: 0,
+      inFlight: new Set(),
       startedAt: Date.now(),
-      cancelled: false,
-      tokenBucket: 0,
+      phase: 'running',
     };
 
     await this.prepareRunTarget(run);
+    run.startedAt = Date.now();
     this.activeRuns.set(runId, run);
-    this.scheduleRequests(run);
+    this.scheduleRequests(run, totalPlanned);
     this.startProgressReporting(run);
-
-    // Schedule test completion - but don't stop until all scheduled requests finish
-    setTimeout(() => {
-      // Before cancelling, flush remaining tokens to ensure we reach totalPlanned
-      const totalPlanned = Math.floor((config.rpm * config.durationSec) / 60);
-      const remaining = totalPlanned - run.scheduled;
-
-      if (remaining > 0) {
-        console.log(
-          `Flushing ${remaining} remaining requests before cancellation`
-        );
-        for (let i = 0; i < remaining && run.scheduled < totalPlanned; i++) {
-          run.scheduled++;
-          this.dispatchRequest(run);
-        }
-      }
-
-      run.cancelled = true; // Stop scheduling new requests
-      // completeRun will be called when all in-flight requests finish
-      if (run.inFlight === 0) {
-        this.completeRun(runId);
-      }
-    }, config.durationSec * 1000);
 
     return { runId };
   }
 
   async cancelLoadTest(runId: string): Promise<{ ok: boolean }> {
     const run = this.activeRuns.get(runId);
-    if (!run) {
+    if (!run || run.phase === 'finished' || run.phase === 'cancelled') {
       return { ok: false };
     }
 
-    run.cancelled = true;
-    this.completeRun(runId);
+    run.phase = 'cancelled';
+    if (run.deadline) clearTimeout(run.deadline);
+    if (run.timer) clearInterval(run.timer);
+    if (run.oauthRefreshPromise) oauthManager.cancelAll(run.id);
+    for (const id of run.inFlight) requestManager.cancelRequest(id);
+    this.finishIfIdle(run);
     return { ok: true };
   }
 
-  private scheduleRequests(run: ActiveRun): void {
-    const ratePerSec = run.config.rpm / 60;
-    const totalPlanned = Math.floor(
-      (run.config.rpm * run.config.durationSec) / 60
-    );
+  private scheduleRequests(run: ActiveRun, totalPlanned: number): void {
     const concurrencyLimit = Math.min(
       this.MAX_CONCURRENT_REQUESTS,
       Math.ceil(run.config.rpm / 10)
     );
-
-    console.log(
-      `Scheduling: RPM=${run.config.rpm}, Duration=${run.config.durationSec}s, TotalPlanned=${totalPlanned}, RatePerSec=${ratePerSec}`
-    );
-
-    run.timer = setInterval(() => {
-      if (run.cancelled || run.scheduled >= totalPlanned) {
-        if (run.scheduled >= totalPlanned) {
-          console.log(
-            `Scheduling complete: ${run.scheduled}/${totalPlanned} requests scheduled`
-          );
-        }
-        return;
-      }
-
-      // Add tokens to bucket (accumulate fractional requests)
-      run.tokenBucket += ratePerSec / 10; // 100ms intervals
-
-      // Dispatch requests while we have tokens and capacity
-      let dispatched = 0;
+    const dispatchDue = (due: number): void => {
       while (
-        run.tokenBucket >= 1 &&
-        run.inFlight < concurrencyLimit &&
-        run.scheduled < totalPlanned &&
-        !run.cancelled
+        run.phase === 'running' &&
+        run.scheduled < due &&
+        run.inFlight.size < concurrencyLimit
       ) {
-        run.tokenBucket -= 1;
         run.scheduled++;
-        dispatched++;
-        this.dispatchRequest(run);
+        void this.dispatchRequest(run);
       }
+    };
 
-      if (dispatched > 0) {
-        console.log(
-          `Interval: scheduled=${run.scheduled}/${totalPlanned}, bucket=${run.tokenBucket.toFixed(3)}, dispatched=${dispatched}`
-        );
-      }
-    }, 100); // 100ms intervals for smooth rate limiting
+    let lastTick = run.startedAt;
+    let tokens = 0;
+    run.timer = setInterval(() => {
+      const now = Date.now();
+      tokens += ((now - lastTick) * run.config.rpm) / 60000;
+      lastTick = now;
+      const previous = run.scheduled;
+      dispatchDue(Math.min(totalPlanned, previous + Math.floor(tokens)));
+      tokens -= run.scheduled - previous;
+    }, 100);
+    run.deadline = setTimeout(() => {
+      clearInterval(run.timer);
+      dispatchDue(totalPlanned);
+      run.phase = 'draining';
+      this.finishIfIdle(run);
+    }, run.config.durationSec * 1000);
   }
 
   private async dispatchRequest(run: ActiveRun): Promise<void> {
-    const requestData = await this.getRequestForRun(run);
-
-    run.sent++;
-    run.inFlight++;
-
-    if (!requestData) {
-      this.recordSample(run, {
-        t0: Date.now(),
-        durationMs: 0,
-        error: 'Failed to resolve target request',
-      });
-      run.inFlight--;
-      run.completed++;
-      console.log(
-        `Request resolution failed - Samples: ${run.samples.length}, Completed: ${run.completed}`
-      );
-
-      // Check if test should complete (all scheduled requests finished and time expired)
-      if (run.cancelled && run.inFlight === 0) {
-        this.completeRun(run.id);
-      }
-      return;
-    }
-
+    // Reserve the slot before any asynchronous token preparation. Each sample
+    // owns its own transport ID, including samples of the same saved request.
+    const id = randomUUID();
+    run.inFlight.add(id);
     const startTime = Date.now();
-
     try {
-      const response = await requestManager.sendRequest(requestData, {
-        environmentId: run.config.environmentId,
-      });
+      const request = await this.getRequestForRun(run);
+      if (run.phase === 'cancelled') return;
+      if (!request) throw new Error('Failed to resolve target request');
+
+      run.sent++;
+      const response = await requestManager.sendRequest(
+        { ...request, id },
+        {
+          environmentId: run.config.environmentId,
+          timeoutMs: run.config.requestTimeoutMs,
+        }
+      );
       const endTime = Date.now();
 
       this.recordSample(run, {
@@ -211,13 +166,10 @@ class LoadTestEngine extends EventEmitter {
         error: error instanceof Error ? error.message : 'Request failed',
       });
     } finally {
-      run.inFlight--;
+      run.inFlight.delete(id);
       run.completed++;
 
-      // Check if test should complete (all scheduled requests finished and time expired)
-      if (run.cancelled && run.inFlight === 0) {
-        this.completeRun(run.id);
-      }
+      this.finishIfIdle(run);
     }
   }
 
@@ -290,7 +242,9 @@ class LoadTestEngine extends EventEmitter {
       request,
       run.config.environmentId
     );
-    run.resolvedRequest = await this.ensureOAuthToken(resolvedAuthRequest);
+    run.resolvedRequest = await ensureRequestOAuth(resolvedAuthRequest, {
+      requestId: run.id,
+    });
   }
 
   /**
@@ -351,19 +305,15 @@ class LoadTestEngine extends EventEmitter {
     }
 
     if (!run.oauthRefreshPromise) {
-      run.oauthRefreshPromise = this.ensureOAuthToken(
-        run.resolvedRequest
-      ).finally(() => {
+      run.oauthRefreshPromise = ensureRequestOAuth(run.resolvedRequest, {
+        requestId: run.id,
+      }).finally(() => {
         run.oauthRefreshPromise = undefined;
       });
     }
 
     run.resolvedRequest = await run.oauthRefreshPromise;
     return run.resolvedRequest;
-  }
-
-  private async ensureOAuthToken(request: ApiRequest): Promise<ApiRequest> {
-    return ensureRequestOAuth(request);
   }
 
   private findRequestInCollections(collections: any[], requestId: string): any {
@@ -393,7 +343,7 @@ class LoadTestEngine extends EventEmitter {
 
   private startProgressReporting(run: ActiveRun): void {
     run.progressTimer = setInterval(() => {
-      if (run.cancelled) return;
+      if (run.phase !== 'running') return;
 
       const elapsedSec = (Date.now() - run.startedAt) / 1000;
       const progress: LoadTestProgressTick = {
@@ -401,7 +351,7 @@ class LoadTestEngine extends EventEmitter {
         scheduled: run.scheduled,
         sent: run.sent,
         completed: run.completed,
-        inFlight: run.inFlight,
+        inFlight: run.inFlight.size,
         elapsedSec,
       };
 
@@ -409,27 +359,16 @@ class LoadTestEngine extends EventEmitter {
     }, 200); // Emit progress every 200ms
   }
 
-  private completeRun(runId: string): void {
-    const run = this.activeRuns.get(runId);
-    if (!run) return;
-
-    // Clear timers
-    if (run.timer) clearInterval(run.timer);
+  private finishIfIdle(run: ActiveRun): void {
+    if (
+      run.phase === 'running' ||
+      run.phase === 'finished' ||
+      run.inFlight.size
+    )
+      return;
+    run.phase = 'finished';
     if (run.progressTimer) clearInterval(run.progressTimer);
-
-    // Wait for in-flight requests to complete (with timeout)
-    const waitForCompletion = () => {
-      if (
-        run.inFlight === 0 ||
-        Date.now() - run.startedAt > (run.config.durationSec + 10) * 1000
-      ) {
-        this.generateSummary(run);
-      } else {
-        setTimeout(waitForCompletion, 100);
-      }
-    };
-
-    waitForCompletion();
+    this.generateSummary(run);
   }
 
   private generateSummary(run: ActiveRun): void {

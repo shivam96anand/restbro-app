@@ -82,15 +82,46 @@ describe('code-generators', () => {
       const code = generateCodeSnippet('javascript-axios', SIMPLE_GET);
       expect(code).toContain('axios');
       expect(code).toContain('https://api.example.com/users');
-      expect(code).toContain('axios.get');
+      expect(code).toContain("method: 'GET'");
     });
 
     it('generates POST with data', () => {
       const code = generateCodeSnippet('javascript-axios', POST_JSON);
-      expect(code).toContain('axios.post');
+      expect(code).toContain("method: 'POST'");
       expect(code).toContain('Alice');
     });
   });
+
+  it.each([
+    ['POST', undefined],
+    ['PUT', undefined],
+    ['PATCH', undefined],
+    ['DELETE', 'delete body'],
+    ['OPTIONS', 'options body'],
+  ] as const)(
+    'preserves %s headers and payload in Axios options',
+    (method, body) => {
+      const descriptor = { ...SIMPLE_GET, method, body };
+      const snippet = generateCodeSnippet('javascript-axios', descriptor);
+      let options: { headers?: object; data?: unknown } | undefined;
+      const axios = {
+        request: async (config: object) => {
+          options = config;
+          return { data: '' };
+        },
+      };
+      // Run the snippet as a CommonJS consumer would and inspect the Axios call.
+      new Function('require', 'console', snippet)(() => axios, {
+        log: () => {},
+      });
+      expect(options).toMatchObject({
+        method,
+        url: descriptor.url,
+        headers: descriptor.headers,
+      });
+      expect(options?.data).toBe(body);
+    }
+  );
 
   describe('python-requests', () => {
     it('generates GET request', () => {

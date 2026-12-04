@@ -1,5 +1,6 @@
 import {
   RequestTab,
+  Collection,
   ApiRequest,
   ApiResponse,
   RequestMode,
@@ -7,6 +8,14 @@ import {
 } from '../../../shared/types';
 import { cloneApiRequest } from '../../../shared/clone-request';
 import { showConfirmDialog } from '../../utils/confirm-dialog';
+
+function setTabName(tab: RequestTab, name: string): void {
+  tab.name = name;
+  for (const key of ['request', 'restDraft', 'soapDraft'] as const) {
+    const draft = tab[key];
+    if (draft && draft.name !== name) tab[key] = { ...draft, name };
+  }
+}
 
 export class TabsStateManager {
   private tabs: RequestTab[] = [];
@@ -37,15 +46,35 @@ export class TabsStateManager {
     return this.activeTabId;
   }
 
-  setTabs(tabs: RequestTab[], activeTabId?: string): void {
-    this.tabs = tabs.map((tab) => ({
-      ...tab,
-      requestMode: tab.requestMode || 'rest',
-      restDraft: tab.restDraft
-        ? this.cloneRequest(tab.restDraft)
-        : this.cloneRequest(tab.request),
-      soapDraft: tab.soapDraft ? this.cloneRequest(tab.soapDraft) : undefined,
-    }));
+  setTabs(
+    tabs: RequestTab[],
+    activeTabId?: string,
+    collections: Collection[] = []
+  ): void {
+    const owners = new Map<string, Collection>();
+    for (const collection of collections) {
+      if (collection.request) owners.set(collection.request.id, collection);
+    }
+    this.tabs = tabs.map((tab) => {
+      const restored: RequestTab = {
+        ...tab,
+        requestMode: tab.requestMode || 'rest',
+        restDraft: this.cloneRequest(tab.restDraft || tab.request),
+        soapDraft: tab.soapDraft ? this.cloneRequest(tab.soapDraft) : undefined,
+      };
+      const owner = tab.collectionId ? owners.get(tab.request.id) : undefined;
+      // A local tab rename is pending Save. Older clones can instead have
+      // the same stale name in both the saved request and the tab.
+      const pendingRename =
+        tab.isModified &&
+        tab.name === tab.request.name &&
+        tab.name !== owner?.request?.name;
+      setTabName(
+        restored,
+        owner && !pendingRename ? owner.name : tab.name || tab.request.name
+      );
+      return restored;
+    });
     this.activeTabId = activeTabId;
   }
 
@@ -169,8 +198,7 @@ export class TabsStateManager {
     const tab = this.tabs.find((t) => t.id === tabId);
     if (!tab) return;
     if (tab.name === trimmed && tab.request.name === trimmed) return;
-    tab.name = trimmed;
-    tab.request.name = trimmed;
+    setTabName(tab, trimmed);
     tab.isModified = true;
     this.saveState();
     this.onNotifyTabChange();
@@ -253,10 +281,17 @@ export class TabsStateManager {
     return { response: tab.response, responseViewState: tab.responseViewState };
   }
 
-  openRequestInTab(request: ApiRequest, collectionId?: string): void {
+  openRequestInTab(
+    request: ApiRequest,
+    collectionId?: string,
+    response?: ApiResponse
+  ): void {
     const existingTab = this.tabs.find((tab) => tab.request.id === request.id);
 
     if (existingTab) {
+      if (collectionId && !existingTab.isModified)
+        setTabName(existingTab, request.name);
+      if (response) existingTab.response = { ...response };
       this.activeTabId = existingTab.id;
       this.onNotifyTabChange();
       this.saveState();
@@ -273,6 +308,7 @@ export class TabsStateManager {
         soapDraft: request.soap
           ? this.cloneRequest(requestWithCollection)
           : undefined,
+        response: response && { ...response },
         isModified: false,
         collectionId: collectionId,
       };
@@ -289,36 +325,7 @@ export class TabsStateManager {
     response: ApiResponse,
     collectionId?: string
   ): void {
-    const existingTab = this.tabs.find((tab) => tab.request.id === request.id);
-
-    if (existingTab) {
-      this.activeTabId = existingTab.id;
-      this.updateActiveTab({ response }, false);
-      this.onNotifyTabChange();
-      this.saveState();
-    } else {
-      const requestWithCollection = { ...request, collectionId };
-      const newTab: RequestTab = {
-        id: this.generateId(),
-        name: request.name,
-        // Deep-clone so the tab never shares nested references (params/
-        // headers/body/auth) with the source collection-tree request.
-        request: this.cloneRequest(requestWithCollection),
-        requestMode: request.soap ? 'soap' : 'rest',
-        restDraft: this.cloneRequest(requestWithCollection),
-        soapDraft: request.soap
-          ? this.cloneRequest(requestWithCollection)
-          : undefined,
-        response: { ...response },
-        isModified: false,
-        collectionId: collectionId,
-      };
-
-      this.tabs.push(newTab);
-      this.activeTabId = newTab.id;
-      this.onNotifyTabChange();
-      this.saveState();
-    }
+    this.openRequestInTab(request, collectionId, response);
   }
 
   /**
@@ -461,6 +468,7 @@ export class TabsStateManager {
       response: originalTab.response ? { ...originalTab.response } : undefined,
       isModified: true,
     };
+    setTabName(duplicatedTab, duplicatedTab.name);
 
     const originalIndex = this.tabs.findIndex((tab) => tab.id === tabId);
     this.tabs.splice(originalIndex + 1, 0, duplicatedTab);
@@ -494,13 +502,14 @@ export class TabsStateManager {
 
     this.tabs.forEach((tab) => {
       if (tab.request.id === requestId) {
-        tab.name = newName;
-        tab.request.name = newName;
+        setTabName(tab, newName);
         updated = true;
       }
     });
 
     if (updated) {
+      if (this.getActiveTab()?.request.id === requestId)
+        this.onNotifyTabChange();
       this.saveState();
     }
   }
@@ -552,13 +561,17 @@ export class TabsStateManager {
         }
       : currentTab.responseViewState;
 
-    return {
+    const nextTab = {
       ...currentTab,
       ...updates,
       responseViewState,
       isModified:
         markAsModified || (updates.isModified ?? currentTab.isModified),
     };
+    if (updates.request?.id === currentTab.request.id) {
+      setTabName(nextTab, nextTab.name);
+    }
+    return nextTab;
   }
 
   private saveState(deferSave = false): void {

@@ -7,29 +7,14 @@
  */
 
 import { KeyValuePair } from '../../shared/types';
-import { resolveSystemVariable } from '../../shared/system-variables';
-
-export interface ResolveOptions {
-  requestVars?: Record<string, string>;
-  folderVars?: Record<string, string>; // Merged from all ancestor folders (nearest first)
-  envVars?: Record<string, string>;
-  globalVars?: Record<string, string>;
-  systemVars?: Record<string, string>;
-  urlEncodeValues?: boolean;
-  maxDepth?: number;
-}
-
-// Regex to match {{varName}} or {{varName:defaultValue}}
-const VAR_RE = /{{\s*([a-zA-Z0-9_\-.]+)(?::([^}]+))?\s*}}/g;
-
-/**
- * Own-property lookup. Plain `varName in map` walks the prototype chain, so
- * `{{constructor}}` / `{{toString}}` resolved to JS internals instead of being
- * left alone as unknown variables.
- */
-function hasVar(map: Record<string, string>, name: string): boolean {
-  return Object.prototype.hasOwnProperty.call(map, name);
-}
+import {
+  ResolveOptions,
+  resolveBodyVariables,
+  resolveTemplate,
+  templateVariable,
+} from '../../shared/template-variables';
+export { resolveTemplate };
+export type { ResolveOptions };
 
 /**
  * Builds folder variables by merging ancestor folder variables
@@ -69,82 +54,6 @@ export function buildFolderVars(
   }
 
   return folderVars;
-}
-
-/**
- * Resolves variable placeholders in a template string
- * Supports nested variables and default values
- */
-export function resolveTemplate(
-  input: string,
-  opts: ResolveOptions = {}
-): string {
-  // Handle undefined/null input gracefully
-  if (input === undefined || input === null) {
-    return '';
-  }
-
-  const {
-    requestVars = {},
-    folderVars = {},
-    envVars = {},
-    globalVars = {},
-    systemVars,
-    urlEncodeValues = false,
-    maxDepth = 5,
-  } = opts;
-
-  let output = input;
-
-  // Iteratively resolve up to maxDepth to handle nested variables
-  for (let depth = 0; depth < maxDepth; depth++) {
-    let changed = false;
-
-    output = output.replace(VAR_RE, (match, varName, defaultValue) => {
-      // Check precedence: request > env > folder > global
-      let value: string | undefined;
-
-      if (hasVar(requestVars, varName)) {
-        value = requestVars[varName];
-      } else if (hasVar(envVars, varName)) {
-        value = envVars[varName];
-      } else if (hasVar(folderVars, varName)) {
-        value = folderVars[varName];
-      } else if (hasVar(globalVars, varName)) {
-        value = globalVars[varName];
-      } else if (systemVars && hasVar(systemVars, varName)) {
-        value = systemVars[varName];
-      } else {
-        const systemValue = resolveSystemVariable(varName);
-        if (systemValue !== undefined) {
-          value = systemValue;
-          if (systemVars) {
-            systemVars[varName] = systemValue;
-          }
-        }
-      }
-
-      if (value === undefined && defaultValue !== undefined) {
-        value = defaultValue;
-      } else if (value === undefined) {
-        // Variable not found and no default - keep placeholder
-        return match;
-      }
-
-      // URL encode if requested
-      if (urlEncodeValues && value !== undefined) {
-        value = encodeURIComponent(value);
-      }
-
-      changed = changed || value !== match;
-      return String(value);
-    });
-
-    // Stop if nothing changed (no more substitutions possible)
-    if (!changed) break;
-  }
-
-  return output;
 }
 
 /**
@@ -210,33 +119,10 @@ export function scanUnresolvedVars(
   input: string,
   opts: ResolveOptions = {}
 ): string[] {
-  const {
-    requestVars = {},
-    folderVars = {},
-    envVars = {},
-    globalVars = {},
-  } = opts;
-  const unresolved: string[] = [];
-
-  // After resolution, find remaining {{var}} patterns
-  const resolved = resolveTemplate(input, opts);
-
-  let match;
-  const regex = new RegExp(VAR_RE);
-  while ((match = regex.exec(resolved)) !== null) {
-    const varName = match[1];
-    if (
-      !hasVar(requestVars, varName) &&
-      !hasVar(envVars, varName) &&
-      !hasVar(folderVars, varName) &&
-      !hasVar(globalVars, varName) &&
-      resolveSystemVariable(varName) === undefined
-    ) {
-      unresolved.push(varName);
-    }
-  }
-
-  return unresolved;
+  return Array.from(
+    resolveTemplate(input, opts).matchAll(templateVariable),
+    (match) => match[1]
+  );
 }
 
 /**
@@ -276,13 +162,9 @@ export function composeFinalRequest(
   const resolvedHeaders = resolveParamsOrHeaders(request.headers, opts);
 
   // Resolve body content
-  let resolvedBody = request.body;
-  if (request.body && request.body.content) {
-    resolvedBody = {
-      ...request.body,
-      content: resolveTemplate(request.body.content, opts),
-    };
-  }
+  const resolvedBody = resolveBodyVariables(request.body, (text) =>
+    resolveTemplate(text, opts)
+  );
 
   // Resolve auth config values
   let resolvedAuth = request.auth;

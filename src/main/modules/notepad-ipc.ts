@@ -8,7 +8,7 @@
  * - Returns structured `{ ok, code, error }` results so the renderer can show
  *   actionable toasts instead of the generic "save failed".
  */
-import { ipcMain, dialog, shell, app, clipboard } from 'electron';
+import { ipcMain, dialog, shell, clipboard } from 'electron';
 import { writeFile } from 'fs/promises';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
@@ -36,7 +36,7 @@ function safeDefaultName(name: string | undefined): string {
   return base || fallback;
 }
 
-/** Pending file paths queued before the renderer was ready. */
+/** OS file requests stay queued until Notepad asks for them. */
 const pendingFiles: string[] = [];
 
 /** Track outstanding "before-quit" requests so renderer can answer. */
@@ -52,14 +52,16 @@ export const notepadIpc = {
     // The OS handed us this path (file association / "Open With"), which is
     // an explicit user action, so the renderer may read it back.
     approvedPaths.approveFile(filePath);
-    const win = windowManager.getMainWindow();
-    if (win && !win.webContents.isLoading()) {
-      win.webContents.send(IPC_CHANNELS.NOTEPAD_FILE_OPENED, filePath);
-      win.show();
-      win.focus();
-      return;
-    }
     pendingFiles.push(filePath);
+    const win = windowManager.getMainWindow();
+    if (win) {
+      win.webContents.send(IPC_CHANNELS.NOTEPAD_FILES_AVAILABLE);
+      if (win.isMinimized()) win.restore();
+      if (!win.webContents.isLoadingMainFrame()) {
+        win.show();
+        win.focus();
+      }
+    }
   },
 
   /**
@@ -284,16 +286,5 @@ export const notepadIpc = {
         if (resolver) resolver(Boolean(canQuit));
       }
     );
-
-    // After app is ready and a renderer attaches, flush queued open-file paths.
-    app.on('browser-window-focus', () => {
-      if (pendingFiles.length === 0) return;
-      const win = windowManager.getMainWindow();
-      if (!win) return;
-      const files = pendingFiles.splice(0, pendingFiles.length);
-      for (const f of files) {
-        win.webContents.send(IPC_CHANNELS.NOTEPAD_FILE_OPENED, f);
-      }
-    });
   },
 };

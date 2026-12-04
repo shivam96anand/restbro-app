@@ -1,4 +1,4 @@
-import { ApiRequest, ApiResponse, RequestSettings } from '../../shared/types';
+import { ApiRequest, ApiResponse } from '../../shared/types';
 import { oauthManager } from './oauth';
 import {
   composeFinalRequest,
@@ -8,7 +8,7 @@ import {
 import { storeManager } from './store-manager';
 import * as http from 'http';
 import * as https from 'https';
-import * as zlib from 'zlib';
+import { readHttpResponse } from './http-response';
 import { URL } from 'url';
 import { RequestBuilder } from './request-builder';
 import { RequestErrorFormatter } from './request-error-formatter';
@@ -18,7 +18,6 @@ import {
   DEFAULT_REQUEST_TIMEOUT_MS,
   DEFAULT_MAX_RESPONSE_BYTES,
 } from '../../shared/constants';
-import { resolveStatusText } from '../../shared/http-status';
 import { ensureRequestOAuth } from './request-oauth';
 
 /**
@@ -91,7 +90,7 @@ class RequestManager {
 
   async sendRequest(
     request: ApiRequest,
-    options?: { environmentId?: string }
+    options?: { environmentId?: string; timeoutMs?: number }
   ): Promise<ApiResponse> {
     const startTime = Date.now();
     const requestId = request.id || `request-${Date.now()}`;
@@ -164,9 +163,25 @@ class RequestManager {
         scanTargets.push(k, String(v));
       });
     }
+    if (Array.isArray(updatedRequest.params)) {
+      updatedRequest.params.forEach((param) => {
+        if (param.enabled !== false) scanTargets.push(param.key, param.value);
+      });
+    } else if (updatedRequest.params) {
+      Object.entries(updatedRequest.params).forEach(([key, value]) =>
+        scanTargets.push(key, String(value))
+      );
+    }
     if (updatedRequest.body?.content) {
       scanTargets.push(updatedRequest.body.content);
     }
+    if (updatedRequest.body?.contentType)
+      scanTargets.push(updatedRequest.body.contentType);
+    updatedRequest.body?.formDataFields?.forEach((field) => {
+      if (!field.enabled) return;
+      scanTargets.push(field.key);
+      if (field.type === 'text') scanTargets.push(field.value);
+    });
     if (updatedRequest.auth?.config) {
       Object.values(updatedRequest.auth.config).forEach((v) => {
         if (typeof v === 'string') scanTargets.push(v);
@@ -264,7 +279,9 @@ class RequestManager {
         // Get request settings
         const settings = state.requestSettings;
         const timeoutMs =
-          settings?.defaultTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+          options?.timeoutMs ??
+          settings?.defaultTimeoutMs ??
+          DEFAULT_REQUEST_TIMEOUT_MS;
         const followRedirects = settings?.followRedirects ?? true;
         const maxRedirects = settings?.maxRedirects ?? 10;
         const maxResponseSize =
@@ -303,7 +320,7 @@ class RequestManager {
           }
 
           const options: http.RequestOptions = {
-            hostname: parsedUrl.hostname,
+            hostname: parsedUrl.hostname.replace(/^\[|\]$/g, ''),
             port: parsedUrl.port || (isHttps ? 443 : 80),
             path: parsedUrl.pathname + parsedUrl.search,
             method: updatedRequest.method,
@@ -321,7 +338,7 @@ class RequestManager {
           if (proxyEnabled && proxyUrl && !isHttps) {
             try {
               const proxyParsed = new URL(proxyUrl);
-              options.hostname = proxyParsed.hostname;
+              options.hostname = proxyParsed.hostname.replace(/^\[|\]$/g, '');
               options.port = parseInt(proxyParsed.port || '80', 10);
               options.path = targetUrl; // full URL as path for proxy
             } catch (err) {
@@ -336,42 +353,6 @@ class RequestManager {
                 new Error(
                   `Invalid proxy URL configured in settings: "${proxyUrl}". ` +
                     `(${(err as Error).message})`
-                )
-              );
-              return;
-            }
-          }
-
-          // For HTTPS through proxy, use CONNECT tunnel
-          if (proxyEnabled && proxyUrl && isHttps && !options.agent) {
-            try {
-              const proxyParsed = new URL(proxyUrl);
-              this.createProxyTunnel(
-                proxyParsed,
-                parsedUrl,
-                options,
-                updatedRequest,
-                bodyData,
-                requestId,
-                startTime,
-                timeoutMs,
-                safeResolve,
-                safeReject,
-                followRedirects,
-                maxRedirects,
-                redirectCount,
-                maxResponseSize,
-                executeRequest
-              );
-              return;
-            } catch (err) {
-              console.warn(
-                '[request] failed to set up HTTPS-over-proxy tunnel:',
-                proxyUrl
-              );
-              safeReject(
-                new Error(
-                  `Failed to set up HTTPS proxy tunnel for "${proxyUrl}": ${(err as Error).message}`
                 )
               );
               return;
@@ -420,7 +401,7 @@ class RequestManager {
               // For 303, switch to GET and drop body. We mutate the LOCAL
               // `updatedRequest` (already a clone from the start of
               // sendRequest); the caller's ApiRequest is untouched.
-              if (statusCode === 303) {
+              if (statusCode === 303 && updatedRequest.method !== 'HEAD') {
                 updatedRequest.method = 'GET';
                 updatedRequest.body = { type: 'none', content: '' };
               }
@@ -431,12 +412,50 @@ class RequestManager {
               return;
             }
 
-            this.handleResponse(res, startTime, safeResolve, maxResponseSize);
+            readHttpResponse(
+              res,
+              updatedRequest.method,
+              startTime,
+              maxResponseSize,
+              safeResolve,
+              onError
+            );
           };
 
           const onError = (error: Error): void => {
             this.handleRequestError(error, targetUrl, startTime, safeResolve);
           };
+
+          // For HTTPS through proxy, use CONNECT tunnel
+          if (proxyEnabled && proxyUrl && isHttps && !options.agent) {
+            try {
+              const proxyParsed = new URL(proxyUrl);
+              this.createProxyTunnel(
+                proxyParsed,
+                parsedUrl,
+                options,
+                bodyData,
+                requestId,
+                startTime,
+                timeoutMs,
+                safeResolve,
+                safeReject,
+                onResponse
+              );
+              return;
+            } catch (err) {
+              console.warn(
+                '[request] failed to set up HTTPS-over-proxy tunnel:',
+                proxyUrl
+              );
+              safeReject(
+                new Error(
+                  `Failed to set up HTTPS proxy tunnel for "${proxyUrl}": ${(err as Error).message}`
+                )
+              );
+              return;
+            }
+          }
 
           const send = (
             connectionOptions: http.RequestOptions,
@@ -509,21 +528,16 @@ class RequestManager {
     proxyParsed: URL,
     targetParsed: URL,
     options: http.RequestOptions,
-    updatedRequest: ApiRequest,
     bodyData: string | Buffer | undefined,
     requestId: string,
     startTime: number,
     timeoutMs: number,
     safeResolve: (response: ApiResponse) => void,
     safeReject: (error: Error) => void,
-    followRedirects: boolean,
-    maxRedirects: number,
-    redirectCount: number,
-    maxResponseSize: number,
-    executeRequest: (targetUrl: string, redirectCount: number) => void
+    onResponse: (res: http.IncomingMessage) => void
   ): void {
     const connectReq = http.request({
-      host: proxyParsed.hostname,
+      host: proxyParsed.hostname.replace(/^\[|\]$/g, ''),
       port: parseInt(proxyParsed.port || '80', 10),
       method: 'CONNECT',
       path: `${targetParsed.hostname}:${targetParsed.port || 443}`,
@@ -533,44 +547,7 @@ class RequestManager {
       const agent = new https.Agent({ socket });
       options.agent = agent;
 
-      const req = https.request(options, (res) => {
-        const statusCode = res.statusCode || 0;
-        if (
-          followRedirects &&
-          [301, 302, 303, 307, 308].includes(statusCode) &&
-          res.headers.location
-        ) {
-          if (redirectCount >= maxRedirects) {
-            const endTime = Date.now();
-            const errorBody = JSON.stringify(
-              {
-                error: 'Too Many Redirects',
-                message: `Exceeded maximum of ${maxRedirects} redirects`,
-              },
-              null,
-              2
-            );
-            safeResolve({
-              status: 0,
-              statusText: 'Too Many Redirects',
-              headers: { 'Content-Type': 'application/json' },
-              body: errorBody,
-              time: endTime - startTime,
-              size: Buffer.byteLength(errorBody),
-              timestamp: endTime,
-            });
-            return;
-          }
-          const redirectUrl = new URL(
-            res.headers.location,
-            `https://${targetParsed.hostname}`
-          ).toString();
-          res.resume();
-          executeRequest(redirectUrl, redirectCount + 1);
-          return;
-        }
-        this.handleResponse(res, startTime, safeResolve, maxResponseSize);
-      });
+      const req = https.request(options, onResponse);
 
       req.on('error', (error) => {
         this.handleRequestError(
@@ -591,7 +568,7 @@ class RequestManager {
 
       this.activeRequests.set(requestId, { req, reject: safeReject });
 
-      if (bodyData && updatedRequest.method !== 'GET') {
+      if (bodyData) {
         req.write(bodyData);
       }
 
@@ -611,127 +588,6 @@ class RequestManager {
     }
 
     connectReq.end();
-  }
-
-  private handleResponse(
-    res: http.IncomingMessage,
-    startTime: number,
-    resolve: (value: ApiResponse) => void,
-    maxResponseSize: number = DEFAULT_MAX_RESPONSE_BYTES
-  ): void {
-    const chunks: Buffer[] = [];
-    const rawChunks: Buffer[] = [];
-    let totalDecompressedSize = 0;
-    let sizeLimitExceeded = false;
-
-    // Handle compressed responses
-    const encoding = res.headers['content-encoding'];
-    let responseStream: NodeJS.ReadableStream = res;
-
-    // Collect raw compressed data for accurate size calculation
-    res.on('data', (chunk: Buffer) => {
-      rawChunks.push(chunk);
-    });
-
-    if (encoding === 'gzip') {
-      responseStream = res.pipe(zlib.createGunzip());
-    } else if (encoding === 'deflate') {
-      responseStream = res.pipe(zlib.createInflate());
-    } else if (encoding === 'br') {
-      responseStream = res.pipe(zlib.createBrotliDecompress());
-    }
-
-    responseStream.on('data', (chunk: Buffer) => {
-      totalDecompressedSize += chunk.length;
-      if (totalDecompressedSize > maxResponseSize) {
-        if (!sizeLimitExceeded) {
-          sizeLimitExceeded = true;
-          // Destroy the response stream to stop reading
-          res.destroy();
-        }
-        return;
-      }
-      chunks.push(chunk);
-    });
-
-    responseStream.on('end', () => {
-      if (sizeLimitExceeded) {
-        const endTime = Date.now();
-        const errorBody = JSON.stringify(
-          {
-            error: 'Response Too Large',
-            message: `Response body exceeded the ${(maxResponseSize / 1024 / 1024).toFixed(0)} MB limit and was truncated`,
-            truncatedSize: totalDecompressedSize,
-            maxSize: maxResponseSize,
-            timestamp: new Date().toISOString(),
-          },
-          null,
-          2
-        );
-
-        const responseHeaders: Record<string, string> = {};
-        Object.entries(res.headers).forEach(([key, value]) => {
-          responseHeaders[key] = Array.isArray(value)
-            ? value.join(', ')
-            : value || '';
-        });
-
-        resolve({
-          status: res.statusCode || 0,
-          statusText: resolveStatusText(res.statusCode, res.statusMessage),
-          headers: responseHeaders,
-          // IMPORTANT: do NOT append a marker string into `body` — that
-          // corrupts JSON/XML/binary payloads. Use the `truncated` flag and
-          // let the UI render a banner above the partial body instead.
-          body: Buffer.concat(chunks).toString(),
-          time: endTime - startTime,
-          size: totalDecompressedSize,
-          timestamp: endTime,
-          truncated: true,
-          truncatedSize: totalDecompressedSize,
-        });
-        return;
-      }
-
-      const endTime = Date.now();
-      const body = Buffer.concat(chunks).toString();
-
-      const responseHeaders: Record<string, string> = {};
-      Object.entries(res.headers).forEach(([key, value]) => {
-        responseHeaders[key] = Array.isArray(value)
-          ? value.join(', ')
-          : value || '';
-      });
-
-      // Calculate correct size
-      const compressedSize = Buffer.concat(rawChunks).length;
-      const uncompressedSize = Buffer.byteLength(body);
-      const actualTransferSize = encoding ? compressedSize : uncompressedSize;
-
-      resolve({
-        status: res.statusCode || 0,
-        statusText: resolveStatusText(res.statusCode, res.statusMessage),
-        headers: responseHeaders,
-        body,
-        time: endTime - startTime,
-        size: actualTransferSize,
-        timestamp: endTime,
-      });
-    });
-
-    responseStream.on('error', (error) => {
-      const endTime = Date.now();
-      const errorBody = RequestErrorFormatter.formatDecompressionError(error);
-      resolve({
-        status: 422,
-        statusText: 'Decompression Error',
-        headers: { 'Content-Type': 'application/json' },
-        body: errorBody,
-        time: endTime - startTime,
-        size: Buffer.byteLength(errorBody),
-        timestamp: endTime,
-      });
-    });
   }
 
   private handleRequestError(

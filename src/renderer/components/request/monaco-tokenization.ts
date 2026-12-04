@@ -11,14 +11,26 @@ export function createBodyMonacoEditor(
   }
 ): monaco.editor.IStandaloneCodeEditor {
   const length = options.value.length;
-  if (length < 300_000 || length > 20 * 1024 * 1024) {
-    return monaco.editor.create(container, options);
-  }
+  const keepGrammar = length >= 300_000 && length <= 20 * 1024 * 1024;
   const editor = monaco.editor.create(container, {
     ...options,
-    largeFileOptimizations: false,
+    ...(keepGrammar && { largeFileOptimizations: false }),
+    ...(options.readOnly && {
+      unicodeHighlight: {
+        ambiguousCharacters: false,
+        invisibleCharacters: false,
+        nonBasicASCII: false,
+      },
+    }),
   });
-  editor.updateOptions({ largeFileOptimizations: true });
+  if (keepGrammar) editor.updateOptions({ largeFileOptimizations: true });
+  if (options.readOnly) {
+    // An empty readOnlyMessage still opens a widget. Unsubscribe the
+    // built-in edit warning for this viewer while keeping find/copy active.
+    editor
+      .getContribution('editor.contrib.readOnlyMessageController')
+      ?.dispose();
+  }
   return editor;
 }
 

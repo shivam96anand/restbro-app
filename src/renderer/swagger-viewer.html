@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="dark-mode">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -17,64 +17,14 @@
       height: 100%;
     }
 
-    .swagger-ui .topbar { display: none !important; }
-
-    .swagger-ui,
-    .swagger-ui .wrapper,
-    .swagger-ui .info,
-    .swagger-ui section.models,
-    .swagger-ui .scheme-container {
-      background: transparent !important;
-    }
-
-    .swagger-ui .info .title { color: #e8eaf0 !important; }
-    .swagger-ui .info p, .swagger-ui .info li,
-    .swagger-ui .info table thead tr td,
-    .swagger-ui .info table thead tr th { color: #9ea5b8 !important; }
-    .swagger-ui .info a { color: #f06292 !important; }
-
-    .swagger-ui .opblock-tag { color: #e8eaf0 !important; border-color: #2d3140 !important; }
-    .swagger-ui .opblock-tag:hover { background: rgba(255,255,255,0.04) !important; }
-    .swagger-ui .opblock { border-radius: 6px !important; box-shadow: none !important; margin-bottom: 8px !important; }
-    .swagger-ui .opblock .opblock-summary { border-radius: 6px !important; }
-    .swagger-ui .opblock-description-wrapper p,
-    .swagger-ui .opblock-external-docs-wrapper p,
-    .swagger-ui .opblock-title_normal p { color: #9ea5b8 !important; }
-
-    .swagger-ui .opblock.opblock-get .opblock-summary {
-      background: rgba(97, 175, 254, 0.1) !important; border-color: rgba(97, 175, 254, 0.4) !important; }
-    .swagger-ui .opblock.opblock-post .opblock-summary {
-      background: rgba(73, 204, 144, 0.1) !important; border-color: rgba(73, 204, 144, 0.4) !important; }
-    .swagger-ui .opblock.opblock-put .opblock-summary {
-      background: rgba(252, 161, 48, 0.1) !important; border-color: rgba(252, 161, 48, 0.4) !important; }
-    .swagger-ui .opblock.opblock-delete .opblock-summary {
-      background: rgba(249, 62, 62, 0.1) !important; border-color: rgba(249, 62, 62, 0.4) !important; }
-    .swagger-ui .opblock.opblock-patch .opblock-summary {
-      background: rgba(80, 227, 194, 0.1) !important; border-color: rgba(80, 227, 194, 0.4) !important; }
-
+    .swagger-ui .topbar { display: none; }
+    .swagger-ui .opblock { border-radius: 6px; margin-bottom: 8px; }
+    .swagger-ui .opblock .opblock-summary { border-radius: 6px; }
     .swagger-ui .opblock .opblock-summary-method {
-      border-radius: 4px !important; min-width: 70px !important; text-align: center !important; font-size: 12px !important; }
-    .swagger-ui .opblock .opblock-summary-path,
-    .swagger-ui .opblock .opblock-summary-description { color: #e8eaf0 !important; }
-
-    .swagger-ui table thead tr td, .swagger-ui table thead tr th {
-      color: #9ea5b8 !important; border-color: #2d3140 !important; }
-    .swagger-ui .parameter__name, .swagger-ui .parameter__type { color: #e8eaf0 !important; }
-    .swagger-ui .parameter__in { color: #9ea5b8 !important; }
-    .swagger-ui select, .swagger-ui input[type=text] {
-      background: #2a2d38 !important; color: #e8eaf0 !important; border-color: #3d4152 !important; }
-    .swagger-ui .btn { background: transparent !important; border-color: #3d4152 !important; color: #e8eaf0 !important; }
-    .swagger-ui .btn.execute { background: #f06292 !important; border-color: #f06292 !important; color: white !important; }
-
-    .swagger-ui .response-col_status,
-    .swagger-ui .responses-inner h4, .swagger-ui .responses-inner h5 { color: #e8eaf0 !important; }
-    .swagger-ui .model-title { color: #e8eaf0 !important; }
-    .swagger-ui section.models { border-color: #2d3140 !important; }
-    .swagger-ui section.models.is-open h4 { border-color: #2d3140 !important; color: #e8eaf0 !important; }
-    .swagger-ui .model-box { background: rgba(255,255,255,0.03) !important; }
-    .swagger-ui .prop-type { color: #f06292 !important; }
-    .swagger-ui .prop-format { color: #9ea5b8 !important; }
-    .swagger-ui .servers-title, .swagger-ui .servers > label { color: #9ea5b8 !important; }
+      border-radius: 4px; min-width: 70px; text-align: center; font-size: 12px;
+    }
+    /* Swagger UI leaves example selector labels in its light palette. */
+    .swagger-ui .examples-select__section-label { color: #e4e6e6; }
 
     #loading {
       display: flex;

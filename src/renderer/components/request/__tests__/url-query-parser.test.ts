@@ -1,5 +1,30 @@
 import { describe, expect, it } from 'vitest';
-import { splitUrlAndParams, mergeParams } from '../url-query-parser';
+import {
+  splitUrlAndParams,
+  mergeParams,
+  urlWithoutTableParams,
+} from '../url-query-parser';
+
+it('keeps a question mark inside a fragment out of the Params table', () => {
+  const url = 'https://example.test/#section?local=yes';
+  expect(splitUrlAndParams(url)).toEqual({ baseUrl: url, params: [] });
+});
+
+it('removes imported table keys from the editor URL and preserves unrelated raw fields and fragments', () => {
+  const table = [
+    { key: 'tag', value: 'one', enabled: true },
+    { key: 'tag', value: 'two', enabled: true },
+  ];
+  expect(
+    urlWithoutTableParams(
+      'https://x.test/?t%61g=one&tag=two&next=a%2Fb#ref?tag=three',
+      table
+    )
+  ).toBe('https://x.test/?next=a%2Fb#ref?tag=three');
+  expect(
+    urlWithoutTableParams('https://x.test/?tag=one&tag=two#ref', { tag: 'two' })
+  ).toBe('https://x.test/#ref');
+});
 
 describe('url-query-parser.ts — splitUrlAndParams', () => {
   it('leaves a URL without a query untouched', () => {

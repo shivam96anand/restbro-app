@@ -4,7 +4,9 @@
 
 import { ApiRequest, FormDataField, KeyValuePair } from '../../shared/types';
 import {
-  restoreQuerySafeChars,
+  addAuthHeader,
+  buildEncodedUrl,
+  collectParams,
   isBodySuppressedByMethod,
 } from '../../shared/request-builder-shared';
 import { readFileSync } from 'fs';
@@ -15,34 +17,7 @@ export class RequestBuilder {
     baseUrl: string,
     params?: KeyValuePair[] | Record<string, string>
   ): string {
-    const paramEntries = this.collectEntries(params);
-    if (paramEntries.length === 0) {
-      return baseUrl;
-    }
-
-    const hashIndex = baseUrl.indexOf('#');
-    const hash = hashIndex >= 0 ? baseUrl.slice(hashIndex) : '';
-    const urlWithoutHash =
-      hashIndex >= 0 ? baseUrl.slice(0, hashIndex) : baseUrl;
-    const queryIndex = urlWithoutHash.indexOf('?');
-    const path =
-      queryIndex >= 0 ? urlWithoutHash.slice(0, queryIndex) : urlWithoutHash;
-    const queryString =
-      queryIndex >= 0 ? urlWithoutHash.slice(queryIndex + 1) : '';
-    const searchParams = new URLSearchParams(queryString);
-
-    // Params override matching keys already present in the URL's query, but
-    // multiple param rows that share a key are ALL kept (?id=1&id=2), matching
-    // Postman/Insomnia. So drop each overridden key once, then append all.
-    new Set(paramEntries.map(([key]) => key)).forEach((key) =>
-      searchParams.delete(key)
-    );
-    paramEntries.forEach(([key, value]) => {
-      searchParams.append(key, value);
-    });
-
-    const query = restoreQuerySafeChars(searchParams.toString());
-    return `${query ? `${path}?${query}` : path}${hash}`;
+    return buildEncodedUrl(baseUrl, collectParams(params));
   }
 
   public static buildHeaders(request: ApiRequest): Record<string, string> {
@@ -67,45 +42,9 @@ export class RequestBuilder {
       }
     }
 
-    // Add OAuth Authorization header if applicable
-    if (
-      request.auth?.type === 'oauth2' &&
-      request.auth.config.accessToken &&
-      !this.hasHeader(cleanHeaders, 'Authorization')
-    ) {
-      const headerPrefix = request.auth.config.headerPrefix || 'Bearer';
-      cleanHeaders['Authorization'] =
-        `${headerPrefix} ${request.auth.config.accessToken}`;
-    }
-
-    if (
-      request.auth?.type === 'bearer' &&
-      request.auth.config.token &&
-      !this.hasHeader(cleanHeaders, 'Authorization')
-    ) {
-      cleanHeaders['Authorization'] = `Bearer ${request.auth.config.token}`;
-    }
-
-    if (
-      request.auth?.type === 'api-key' &&
-      request.auth.config.location === 'header'
-    ) {
-      const key = request.auth.config.key || 'X-API-Key';
-      if (request.auth.config.value && !this.hasHeader(cleanHeaders, key)) {
-        cleanHeaders[key] = request.auth.config.value;
-      }
-    }
-
-    if (
-      request.auth?.type === 'basic' &&
-      request.auth.config.username &&
-      request.auth.config.password &&
-      !this.hasHeader(cleanHeaders, 'Authorization')
-    ) {
-      const credentials = `${request.auth.config.username}:${request.auth.config.password}`;
-      const encoded = Buffer.from(credentials, 'utf8').toString('base64');
-      cleanHeaders['Authorization'] = `Basic ${encoded}`;
-    }
+    addAuthHeader(cleanHeaders, request.auth, (credentials) =>
+      Buffer.from(credentials, 'utf8').toString('base64')
+    );
 
     // Normalize SOAPAction header casing. Some intermediaries are picky and
     // only honour the canonical "SOAPAction" capitalization. Users routinely
@@ -368,26 +307,6 @@ export class RequestBuilder {
       default:
         return undefined;
     }
-  }
-
-  private static collectEntries(
-    pairs?: KeyValuePair[] | Record<string, string>
-  ): Array<[string, string]> {
-    if (!pairs) {
-      return [];
-    }
-
-    if (Array.isArray(pairs)) {
-      return pairs.flatMap(({ key, value, enabled }) => {
-        const cleanKey = (key ?? '').trim();
-        return enabled && cleanKey ? [[cleanKey, (value ?? '').trim()]] : [];
-      });
-    }
-
-    return Object.entries(pairs).flatMap(([key, value]) => {
-      const cleanKey = (key ?? '').trim();
-      return cleanKey ? [[cleanKey, (value ?? '').trim()]] : [];
-    });
   }
 
   public static hasHeader(

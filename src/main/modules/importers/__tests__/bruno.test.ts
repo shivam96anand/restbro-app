@@ -2,6 +2,8 @@ import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { RequestBuilder } from '../../request-builder';
+
 import { isBrunoCollectionDir, mapBrunoCollection } from '../bruno';
 
 async function writeFile(p: string, content: string): Promise<void> {
@@ -31,6 +33,24 @@ describe('bruno collection importer', () => {
   it('isBrunoCollectionDir false for an unrelated folder', async () => {
     await writeFile(path.join(tmpDir, 'README.md'), 'hi');
     expect(await isBrunoCollectionDir(tmpDir)).toBe(false);
+  });
+
+  it('keeps both enabled values of a repeated query parameter', async () => {
+    await writeFile(
+      path.join(tmpDir, 'bruno.json'),
+      '{"name":"QA","type":"collection","version":"1"}'
+    );
+    await writeFile(
+      path.join(tmpDir, 'list.bru'),
+      'get {\n url: https://example.test/\n}\nparams:query {\n tag: one\n ~tag: omit\n tag: two\n}'
+    );
+    const { rootFolder } = await mapBrunoCollection(tmpDir);
+    const req = rootFolder.children![0].request!;
+    expect(
+      new URL(
+        RequestBuilder.buildUrlWithParams(req.url, req.params)
+      ).searchParams.getAll('tag')
+    ).toEqual(['one', 'two']);
   });
 
   it('maps a typical collection: nested folders, request, env', async () => {

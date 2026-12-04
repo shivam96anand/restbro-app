@@ -1,5 +1,6 @@
 import {
   RequestTab,
+  Collection,
   ApiRequest,
   ApiResponse,
   RequestMode,
@@ -314,8 +315,12 @@ export class TabsManager {
     document.dispatchEvent(event);
   }
 
-  setTabs(tabs: RequestTab[], activeTabId?: string): void {
-    this.stateManager.setTabs(tabs, activeTabId);
+  setTabs(
+    tabs: RequestTab[],
+    activeTabId?: string,
+    collections?: Collection[]
+  ): void {
+    this.stateManager.setTabs(tabs, activeTabId, collections);
     this.renderer.renderTabs(
       this.stateManager.getTabs(),
       this.stateManager.getActiveTabId()

@@ -3,6 +3,16 @@
  */
 
 import { randomBytes } from 'crypto';
+import type { KeyValuePair } from '../../../shared/types';
+
+/** Keep the legacy record shape for unique keys and use ordered rows for repeated keys. */
+export function importedQueryParams(
+  entries: Array<[string, string]>
+): KeyValuePair[] | Record<string, string> {
+  const record = Object.fromEntries(entries);
+  if (Object.keys(record).length === entries.length) return record;
+  return entries.map(([key, value]) => ({ key, value, enabled: true }));
+}
 
 export function generateId(): string {
   return randomBytes(8).toString('hex');

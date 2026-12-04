@@ -3,8 +3,11 @@
  * Core functions for detecting {{variable}} syntax and resolving values
  */
 
-import { Environment, Collection } from '../../../shared/types';
-import { resolveSystemVariable } from '../../../shared/system-variables';
+import { Environment, Globals, Collection } from '../../../shared/types';
+import {
+  lookupVariable,
+  parseVariableReference,
+} from '../../../shared/template-variables';
 
 /**
  * Builds folder variables by merging ancestor folder variables
@@ -65,58 +68,42 @@ export function detectVariables(
 }
 
 /**
- * Own-property lookup. Plain `name in map` walks the prototype chain, so
- * `{{constructor}}` / `{{toString}}` resolved to JS internals instead of being
- * left alone as unknown variables.
- */
-function hasVar(map: Record<string, string>, name: string): boolean {
-  return Object.prototype.hasOwnProperty.call(map, name);
-}
-
-/**
  * Resolves a variable name to its value from active environment, folder vars, and globals
  * Precedence: Request Local > Active Environment > Folder (ancestor chain) > Globals
  */
 export function resolveVariable(
   variableName: string,
   activeEnvironment: Environment | undefined,
-  globals: { variables: Record<string, string> },
+  globals: Globals,
   folderVars?: Record<string, string>
-): { value: string | undefined; source: string } {
-  // Check active environment first
-  if (activeEnvironment && hasVar(activeEnvironment.variables, variableName)) {
+): { value: string | undefined; source: string; secret?: boolean } {
+  const parsed = parseVariableReference(variableName);
+  if (!parsed) return { value: undefined, source: 'Not defined' };
+  const { source, value } = lookupVariable(parsed.name, parsed.scope, {
+    envVars: activeEnvironment?.variables,
+    folderVars,
+    globalVars: globals.variables,
+  });
+  if (value === undefined && parsed.fallback !== undefined)
+    return { value: parsed.fallback, source: 'Default value' };
+  if (value === undefined && !parsed.scope)
+    return { value, source: 'Not defined' };
+  if (source === 'env')
     return {
-      value: activeEnvironment.variables[variableName],
-      source: `Environment: ${activeEnvironment.name}`,
+      value,
+      ...(activeEnvironment?.variableSecrets?.[parsed.name] === true && {
+        secret: true,
+      }),
+      source: activeEnvironment
+        ? `Environment: ${activeEnvironment.name}`
+        : 'Active environment',
     };
-  }
-
-  // Check folder variables
-  if (folderVars && hasVar(folderVars, variableName)) {
+  if (source === 'folder') return { value, source: 'Folder variables' };
+  if (source === 'global')
     return {
-      value: folderVars[variableName],
-      source: 'Folder variables',
-    };
-  }
-
-  // Check globals
-  if (hasVar(globals.variables, variableName)) {
-    return {
-      value: globals.variables[variableName],
+      value,
+      ...(globals.variableSecrets?.[parsed.name] === true && { secret: true }),
       source: 'Global variables',
     };
-  }
-
-  const systemValue = resolveSystemVariable(variableName);
-  if (systemValue !== undefined) {
-    return {
-      value: systemValue,
-      source: 'System variable',
-    };
-  }
-
-  return {
-    value: undefined,
-    source: 'Not defined',
-  };
+  return { value, source: 'System variable' };
 }

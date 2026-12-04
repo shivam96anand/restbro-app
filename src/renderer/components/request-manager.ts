@@ -9,6 +9,8 @@ import {
   VariableContext,
 } from '../../shared/types';
 import { cloneApiRequest } from '../../shared/clone-request';
+import { urlWithoutTableParams } from './request/url-query-parser';
+
 import { RequestFormHandler } from './request/request-form-handler';
 import { RequestEditorsManager } from './request/request-editors-manager';
 import { RequestDataManager } from './request/request-data-manager';
@@ -495,6 +497,10 @@ export class RequestManager {
         ? this.ensureSoapRequestShape(this.cloneRequest(request), true)
         : this.cloneRequest(request);
 
+    normalizedRequest.url = urlWithoutTableParams(
+      normalizedRequest.url,
+      normalizedRequest.params
+    );
     this.formHandler.showRequestForm();
     this.formHandler.loadBasicRequestData(normalizedRequest);
 

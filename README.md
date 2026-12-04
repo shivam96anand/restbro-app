@@ -493,6 +493,7 @@ src/
    - Create an **Environment** from the top dropdown
    - Add variables (e.g., `baseUrl`, `authToken`)
    - Use in requests: `{{baseUrl}}/api/{{endpoint}}`
+   - Type `{{` and pick a source to bind that occurrence to a specific value. For example, `{{@global.baseUrl}}`, `{{@folder.baseUrl}}`, and `{{@env.baseUrl}}` select workspace globals, the nearest defining folder, and the active environment. You can mix these in one request.
    - Set folder-level variables for organization
    - Use **Global Variables** for workspace-wide values
 

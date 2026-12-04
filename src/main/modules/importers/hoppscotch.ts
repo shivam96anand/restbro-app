@@ -29,7 +29,12 @@
  */
 
 import { Collection, ApiRequest, Environment } from '../../../shared/types';
-import { generateId, mapHttpMethod, sanitizeName } from './mappers';
+import {
+  generateId,
+  mapHttpMethod,
+  sanitizeName,
+  importedQueryParams,
+} from './mappers';
 
 interface HoppKV {
   key: string;
@@ -160,15 +165,15 @@ export function isHoppscotchEnvironment(data: any): boolean {
   return looksLikeHoppEnvironment(data);
 }
 
-/** Convert Hoppscotch key/value array to Restbro Record (skips inactive). */
-function mapHoppKVs(items?: HoppKV[]): Record<string, string> {
-  const out: Record<string, string> = {};
+/** Collect active Hoppscotch entries in source order. */
+function hoppEntries(items?: HoppKV[]): Array<[string, string]> {
+  const out: Array<[string, string]> = [];
   if (!Array.isArray(items)) return out;
   for (const item of items) {
     if (!item || typeof item.key !== 'string' || item.key.length === 0)
       continue;
     if (item.active === false) continue;
-    out[item.key] = item.value == null ? '' : String(item.value);
+    out.push([item.key, item.value == null ? '' : String(item.value)]);
   }
   return out;
 }
@@ -283,8 +288,8 @@ function mapHoppRequestNode(req: HoppRequest, parentId: string): Collection {
     name: sanitizeName(req.name),
     method: mapHttpMethod(req.method),
     url: req.endpoint ?? req.url ?? '',
-    params: mapHoppKVs(req.params),
-    headers: mapHoppKVs(req.headers),
+    params: importedQueryParams(hoppEntries(req.params)),
+    headers: Object.fromEntries(hoppEntries(req.headers)),
     body: mapHoppBody(req.body),
     auth: mapHoppAuth(req.auth),
   };

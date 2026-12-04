@@ -43,10 +43,13 @@ class RestbroApp {
       return;
     }
 
+    let startupComplete = false;
     // macOS: queue file paths the OS hands us via 'open-file' (fires before ready).
     app.on('open-file', (event, filePath) => {
       event.preventDefault();
       notepadIpc.queueOpenFile(filePath);
+      if (startupComplete && !windowManager.getMainWindow())
+        this.createWindow();
     });
 
     // Windows/Linux: another launch was attempted (e.g. user double-clicked a
@@ -75,6 +78,7 @@ class RestbroApp {
     this.createWindow();
     updateManager.notifyIfJustUpdated();
     this.setupEventHandlers();
+    startupComplete = true;
 
     // Initial argv on Windows/Linux (macOS uses 'open-file' instead).
     for (const file of pickFilesFromArgv(process.argv)) {

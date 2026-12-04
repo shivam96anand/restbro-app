@@ -40,6 +40,8 @@ export default defineConfig({
         'src/renderer/components/json-viewer/parser.ts',
         'src/renderer/components/json-viewer/search.ts',
         'src/renderer/components/response-viewer/response-text.ts',
+        'src/renderer/components/response-viewer/pretty-response-cache.ts',
+        'src/renderer/components/request/variable-options.ts',
         'src/renderer/components/response-viewer/raw-text-layout.ts',
         'src/renderer/components/response-viewer/raw-json-colors.ts',
         'src/renderer/components/json-viewer/formatter.ts',

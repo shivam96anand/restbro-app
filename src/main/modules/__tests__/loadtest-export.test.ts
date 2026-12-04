@@ -117,6 +117,27 @@ describe('loadtest-export.ts', () => {
       );
     });
 
+    it('keeps a comma in the target URL in a single CSV field', async () => {
+      const target = {
+        kind: 'adhoc',
+        method: 'GET',
+        url: 'https://example.test/items?ids=1,2',
+      } as const;
+      vi.mocked(loadTestEngine.getRunConfig).mockReturnValue({
+        ...createConfig(),
+        target,
+      });
+      vi.mocked(loadTestEngine.getSamples).mockReturnValue(createSamples());
+      vi.mocked(dialog.showSaveDialog).mockResolvedValue({
+        canceled: false,
+        filePath: '/tmp/qa.csv',
+      });
+      await exporter.exportCsv('qa');
+      expect(vi.mocked(fs.writeFile).mock.calls[0][1]).toContain(
+        ',"https://example.test/items?ids=1,2",'
+      );
+    });
+
     it('CSV content contains correct data rows', async () => {
       vi.mocked(loadTestEngine.getSamples).mockReturnValue(createSamples());
       vi.mocked(loadTestEngine.getRunConfig).mockReturnValue(createConfig());

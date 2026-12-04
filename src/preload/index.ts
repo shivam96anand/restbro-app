@@ -72,7 +72,7 @@ const IPC_CHANNELS = {
   NOTEPAD_REVEAL: 'notepad:reveal',
   NOTEPAD_OPEN_PATH: 'notepad:open-path',
   NOTEPAD_GET_PENDING_FILES: 'notepad:get-pending-files',
-  NOTEPAD_FILE_OPENED: 'notepad:file-opened',
+  NOTEPAD_FILES_AVAILABLE: 'notepad:files-available',
   NOTEPAD_BEFORE_QUIT: 'notepad:before-quit',
   NOTEPAD_QUIT_DECISION: 'notepad:quit-decision',
   NOTEPAD_COPY_PATH: 'notepad:copy-path',
@@ -687,11 +687,14 @@ const restbroAPI = {
       ipcRenderer.invoke(IPC_CHANNELS.NOTEPAD_REVEAL, filePath),
     copyPath: (filePath: string): Promise<boolean> =>
       ipcRenderer.invoke(IPC_CHANNELS.NOTEPAD_COPY_PATH, filePath),
-    onFileOpened: (callback: (filePath: string) => void): (() => void) => {
-      const handler = (_: unknown, filePath: string) => callback(filePath);
-      ipcRenderer.on(IPC_CHANNELS.NOTEPAD_FILE_OPENED, handler);
+    onFilesAvailable: (callback: () => void): (() => void) => {
+      const handler = () => callback();
+      ipcRenderer.on(IPC_CHANNELS.NOTEPAD_FILES_AVAILABLE, handler);
       return () =>
-        ipcRenderer.removeListener(IPC_CHANNELS.NOTEPAD_FILE_OPENED, handler);
+        ipcRenderer.removeListener(
+          IPC_CHANNELS.NOTEPAD_FILES_AVAILABLE,
+          handler
+        );
     },
     onBeforeQuit: (callback: (requestId: string) => void): (() => void) => {
       const handler = (_: unknown, requestId: string) => callback(requestId);

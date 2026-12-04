@@ -68,10 +68,10 @@ export const IPC_CHANNELS = {
   NOTEPAD_REVEAL: 'notepad:reveal',
   /** Open a specific path (used by OS file-association handler). */
   NOTEPAD_OPEN_PATH: 'notepad:open-path',
-  /** Drain queued file paths that arrived before the renderer was ready. */
+  /** Drain pending OS file requests in arrival order. */
   NOTEPAD_GET_PENDING_FILES: 'notepad:get-pending-files',
-  /** Main → renderer push: a file was opened by the OS via file association. */
-  NOTEPAD_FILE_OPENED: 'notepad:file-opened',
+  /** Main → renderer push: OS file requests are available to drain. */
+  NOTEPAD_FILES_AVAILABLE: 'notepad:files-available',
   /** Main → renderer push: app is about to quit; check for unsaved changes. */
   NOTEPAD_BEFORE_QUIT: 'notepad:before-quit',
   /** Renderer → main reply: ok to quit (or cancel). */

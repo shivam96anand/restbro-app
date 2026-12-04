@@ -3,7 +3,13 @@
  */
 
 import { Collection, ApiRequest, Environment } from '../../../shared/types';
-import { generateId, mapHttpMethod, mapAuth, sanitizeName } from './mappers';
+import {
+  generateId,
+  mapHttpMethod,
+  mapAuth,
+  sanitizeName,
+  importedQueryParams,
+} from './mappers';
 
 /**
  * Maps Insomnia V5 format to Restbro format
@@ -133,11 +139,11 @@ function mapV5Request(item: any): ApiRequest {
   const url = convertInsomniaVariables(item.url || '');
 
   // Parse params
-  const params: Record<string, string> = {};
+  const params: Array<[string, string]> = [];
   if (Array.isArray(item.parameters)) {
     item.parameters.forEach((p: any) => {
       if (p.name && (p.disabled === undefined || p.disabled === false)) {
-        params[p.name] = convertInsomniaVariables(p.value || '');
+        params.push([p.name, convertInsomniaVariables(p.value || '')]);
       }
     });
   }
@@ -193,7 +199,7 @@ function mapV5Request(item: any): ApiRequest {
     name: sanitizeName(item.name),
     method,
     url,
-    params,
+    params: importedQueryParams(params),
     headers,
     body,
     auth: auth.type === 'none' ? undefined : auth,

@@ -41,7 +41,7 @@ export class NotepadManager {
   private settingsMenu!: SettingsMenu;
   private keyHandler: KeyboardHandler | null = null;
   private beforeQuitDispose: (() => void) | null = null;
-  private initialized = false;
+  private initialization?: Promise<void>;
   private pendingRatio: number | null = null;
 
   constructor(container?: HTMLElement | null) {
@@ -49,10 +49,8 @@ export class NotepadManager {
   }
 
   /** Lazy initialization — safe to call multiple times; only runs once. */
-  async ensureInitialized(): Promise<void> {
-    if (this.initialized) return;
-    this.initialized = true;
-    await this._doInitialize();
+  ensureInitialized(): Promise<void> {
+    return (this.initialization ??= this._doInitialize());
   }
 
   /** @deprecated Use ensureInitialized() instead. */

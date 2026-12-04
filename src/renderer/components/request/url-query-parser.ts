@@ -17,6 +17,39 @@ function safeDecode(value: string): string {
 }
 
 /**
+ * Imported and previously saved requests can store the same query in both
+ * the URL and the Params table. The sender already gives enabled rows
+ * precedence. Remove those raw URL keys from the editable copy so blurring
+ * the field cannot append them again. Keep unrelated raw values verbatim.
+ */
+export function urlWithoutTableParams(
+  url: string,
+  table?: KeyValuePair[] | Record<string, string>
+): string {
+  if (!table) return url;
+  const queryAt = url.indexOf('?');
+  const hashAt = url.indexOf('#');
+  if (queryAt < 0 || (hashAt >= 0 && hashAt < queryAt)) return url;
+  const keys = Array.isArray(table)
+    ? table.filter((row) => row.enabled).map((row) => row.key)
+    : Object.keys(table);
+  const owned = new Set(keys.map((key) => key.trim()).filter(Boolean));
+  if (!owned.size) return url;
+  const fields = url
+    .slice(queryAt + 1, hashAt < 0 ? undefined : hashAt)
+    .split('&');
+  const remaining = fields.filter(
+    (field) => !owned.has(safeDecode(field.split('=', 1)[0]))
+  );
+  if (remaining.length === fields.length) return url;
+  return (
+    url.slice(0, queryAt) +
+    (remaining.length ? '?' + remaining.join('&') : '') +
+    (hashAt < 0 ? '' : url.slice(hashAt))
+  );
+}
+
+/**
  * Splits a typed or pasted URL into its base and its query pairs.
  *
  * The Params table owns the query string, so leaving it in the URL bar means
@@ -24,7 +57,13 @@ function safeDecode(value: string): string {
  */
 export function splitUrlAndParams(url: string): SplitUrlResult {
   const questionIndex = url.indexOf('?');
-  if (questionIndex === -1) return { baseUrl: url, params: [] };
+  const fragmentIndex = url.indexOf('#');
+  if (
+    questionIndex === -1 ||
+    (fragmentIndex >= 0 && fragmentIndex < questionIndex)
+  ) {
+    return { baseUrl: url, params: [] };
+  }
 
   const base = url.slice(0, questionIndex);
   const rest = url.slice(questionIndex + 1);

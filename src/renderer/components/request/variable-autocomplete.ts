@@ -3,21 +3,29 @@
  * Shows suggestions from folder variables, environment variables, and global variables
  */
 
-import { Environment } from '../../../shared/types';
-import { getSystemVariableDefinitions } from '../../../shared/system-variables';
+import { Environment, Globals } from '../../../shared/types';
+import {
+  getAllVariables,
+  filterOptions,
+  variableCompletionAt,
+  type AutocompleteOption,
+} from './variable-options';
 
 type VariableInput = HTMLInputElement | HTMLTextAreaElement;
-
-interface AutocompleteOption {
-  name: string;
-  value: string;
-  source: 'Folder' | 'Environment' | 'Global' | 'System';
-}
 
 let globalAutocompleteBox: HTMLDivElement | null = null;
 let currentInputElement: VariableInput | null = null;
 let selectedIndex = -1;
 let filteredOptions: AutocompleteOption[] = [];
+
+function onOutsideClick(event: Event): void {
+  const target = event.target as Node;
+  if (
+    !currentInputElement?.contains(target) &&
+    !globalAutocompleteBox?.contains(target)
+  )
+    removeAutocompleteBox();
+}
 
 /**
  * Removes the global autocomplete box if it exists
@@ -25,117 +33,12 @@ let filteredOptions: AutocompleteOption[] = [];
 function removeAutocompleteBox(): void {
   if (globalAutocompleteBox) {
     globalAutocompleteBox.remove();
+    document.removeEventListener('click', onOutsideClick);
     globalAutocompleteBox = null;
     currentInputElement = null;
     selectedIndex = -1;
     filteredOptions = [];
   }
-}
-
-/**
- * Gets all available variables sorted by priority: Folder → Environment → Global
- */
-function getAllVariables(
-  activeEnvironment: Environment | undefined,
-  globals: { variables: Record<string, string> },
-  folderVars: Record<string, string>
-): AutocompleteOption[] {
-  const options: AutocompleteOption[] = [];
-  const seen = new Set<string>();
-
-  // 1. Folder variables (highest priority)
-  Object.entries(folderVars).forEach(([name, value]) => {
-    options.push({ name, value, source: 'Folder' });
-    seen.add(name);
-  });
-
-  // 2. Environment variables
-  if (activeEnvironment) {
-    Object.entries(activeEnvironment.variables).forEach(([name, value]) => {
-      // Skip if already exists in folder vars
-      if (!folderVars[name]) {
-        options.push({ name, value, source: 'Environment' });
-        seen.add(name);
-      }
-    });
-  }
-
-  // 3. Global variables (lowest priority)
-  Object.entries(globals.variables).forEach(([name, value]) => {
-    // Skip if already exists in folder or environment vars
-    if (
-      !folderVars[name] &&
-      (!activeEnvironment || !activeEnvironment.variables[name])
-    ) {
-      options.push({ name, value, source: 'Global' });
-      seen.add(name);
-    }
-  });
-
-  // 4. System variables (lowest priority, dynamic)
-  getSystemVariableDefinitions().forEach((definition) => {
-    const sampleValue = definition.generator();
-    const names = [definition.name, ...(definition.aliases || [])];
-    names.forEach((name) => {
-      if (!seen.has(name)) {
-        options.push({ name, value: sampleValue, source: 'System' });
-        seen.add(name);
-      }
-    });
-  });
-
-  return options;
-}
-
-/**
- * Filters options based on the search query
- */
-function filterOptions(
-  options: AutocompleteOption[],
-  query: string
-): AutocompleteOption[] {
-  if (!query) {
-    return options;
-  }
-
-  const lowerQuery = query.toLowerCase();
-  return options.filter((option) =>
-    option.name.toLowerCase().includes(lowerQuery)
-  );
-}
-
-/**
- * Detects if cursor is inside "{{...}}" and returns the search query
- */
-function detectVariableContext(
-  input: VariableInput
-): { isInVariable: boolean; query: string; startPos: number } | null {
-  const value = input.value;
-  const cursorPos = input.selectionStart || 0;
-
-  // Find the last "{{" before cursor
-  const lastOpenIndex = value.lastIndexOf('{{', cursorPos - 1);
-
-  if (lastOpenIndex === -1) {
-    return null;
-  }
-
-  // Check if there's a closing "}}" after the opening "{{"
-  const closeIndex = value.indexOf('}}', lastOpenIndex);
-
-  // If there's a close and it's before cursor, we're not in a variable
-  if (closeIndex !== -1 && closeIndex < cursorPos) {
-    return null;
-  }
-
-  // Extract the query (text between "{{" and cursor)
-  const query = value.substring(lastOpenIndex + 2, cursorPos);
-
-  return {
-    isInVariable: true,
-    query,
-    startPos: lastOpenIndex,
-  };
 }
 
 /**
@@ -248,23 +151,17 @@ function selectOption(
   inputElement: VariableInput,
   option: AutocompleteOption
 ): void {
-  const context = detectVariableContext(inputElement);
+  const context = variableCompletionAt(
+    inputElement.value,
+    inputElement.selectionStart ?? 0
+  );
   if (!context) return;
-
-  const value = inputElement.value;
-  const { startPos } = context;
-  const cursorPos = inputElement.selectionStart || 0;
-
-  // Replace "{{...partial" with "{{VariableName}}"
-  const newValue =
-    value.substring(0, startPos) +
-    `{{${option.name}}}` +
-    value.substring(cursorPos);
-
-  inputElement.value = newValue;
-
-  // Position cursor after the inserted variable
-  const newCursorPos = startPos + option.name.length + 4; // "{{" + name + "}}"
+  const token = `{{${option.reference}${context.fallback}}}`;
+  inputElement.value =
+    inputElement.value.slice(0, context.from) +
+    token +
+    inputElement.value.slice(context.to);
+  const newCursorPos = context.from + token.length;
   inputElement.setSelectionRange(newCursorPos, newCursorPos);
 
   // Trigger input event to update highlighting
@@ -280,13 +177,16 @@ function selectOption(
 export function showAutocomplete(
   inputElement: VariableInput,
   activeEnvironment: Environment | undefined,
-  globals: { variables: Record<string, string> },
+  globals: Globals,
   folderVars: Record<string, string>
 ): void {
-  const context = detectVariableContext(inputElement);
+  const context = variableCompletionAt(
+    inputElement.value,
+    inputElement.selectionStart ?? 0
+  );
 
   // If not in variable context, hide autocomplete
-  if (!context || !context.isInVariable) {
+  if (!context) {
     removeAutocompleteBox();
     return;
   }
@@ -308,6 +208,7 @@ export function showAutocomplete(
   // Create new box
   globalAutocompleteBox = createAutocompleteBox(inputElement, filteredOptions);
   document.body.appendChild(globalAutocompleteBox);
+  document.addEventListener('click', onOutsideClick);
 
   // Position it
   positionAutocompleteBox(inputElement, globalAutocompleteBox);
@@ -323,9 +224,9 @@ export function handleAutocompleteKeydown(
   event: KeyboardEvent,
   inputElement: VariableInput
 ): boolean {
-  if (!globalAutocompleteBox || filteredOptions.length === 0) {
-    return false; // Let the event propagate
-  }
+  if (currentInputElement !== inputElement || !globalAutocompleteBox)
+    return false;
+  if (!filteredOptions.length && event.key !== 'Escape') return false;
 
   switch (event.key) {
     case 'ArrowDown':
@@ -372,8 +273,8 @@ export function handleAutocompleteKeydown(
 export function setupAutocomplete(
   inputElement: VariableInput,
   getContext: () => {
-    activeEnvironment: Environment | undefined;
-    globals: { variables: Record<string, string> };
+    activeEnvironment?: Environment;
+    globals: Globals;
     folderVars: Record<string, string>;
   }
 ): void {
@@ -384,7 +285,7 @@ export function setupAutocomplete(
   (inputElement as any).__autocompleteSetup = true;
 
   // Handle input changes
-  inputElement.addEventListener('input', () => {
+  const showChoices = () => {
     const context = getContext();
     showAutocomplete(
       inputElement,
@@ -392,7 +293,9 @@ export function setupAutocomplete(
       context.globals,
       context.folderVars
     );
-  });
+  };
+  inputElement.addEventListener('input', showChoices);
+  inputElement.addEventListener('click', showChoices);
 
   // Handle keyboard navigation
   const keyboardTarget: HTMLElement = inputElement;
@@ -409,19 +312,6 @@ export function setupAutocomplete(
         removeAutocompleteBox();
       }
     }, 200);
-  });
-
-  // Close on click outside
-  document.addEventListener('click', (event) => {
-    if (currentInputElement === inputElement) {
-      const target = event.target as HTMLElement;
-      if (
-        !inputElement.contains(target) &&
-        !globalAutocompleteBox?.contains(target)
-      ) {
-        removeAutocompleteBox();
-      }
-    }
   });
 }
 
