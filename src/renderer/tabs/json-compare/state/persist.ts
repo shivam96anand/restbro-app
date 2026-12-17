@@ -8,37 +8,19 @@
  * into the store, then deletes the legacy key.
  */
 
-import type {
-  JsonCompareUIState,
-  JsonCompareOptions,
-} from '../../../../shared/types';
+import type { JsonCompareUIState } from '../../../../shared/types';
+import { restoreJsonCompareDefaults } from '../../../../shared/json-compare-state';
 
 const LEGACY_STORAGE_KEY = 'restbro.jsonCompare.v1';
-
-const DEFAULT_OPTIONS: Required<JsonCompareOptions> = {
-  sortKeys: false,
-  ignoreArrayOrder: true,
-  caseInsensitive: false,
-  ignoreStringWhitespace: false,
-  ignorePaths: [],
-};
-
-const DEFAULT_STATE: JsonCompareUIState = {
-  leftJson: '',
-  rightJson: '',
-  tableFilter: '',
-  valueFilter: '',
-  selectedTypes: ['added', 'removed', 'changed'],
-  leftLabel: 'Left',
-  rightLabel: 'Right',
-  options: DEFAULT_OPTIONS,
-};
+const DEFAULT_STATE = restoreJsonCompareDefaults();
 
 function normalize(
   state: Partial<JsonCompareUIState> | undefined
 ): JsonCompareUIState {
-  if (!state) return { ...DEFAULT_STATE, options: { ...DEFAULT_OPTIONS } };
+  const restored = restoreJsonCompareDefaults(state);
+  if (!state) return restored;
   return {
+    ...restored,
     leftJson: typeof state.leftJson === 'string' ? state.leftJson : '',
     rightJson: typeof state.rightJson === 'string' ? state.rightJson : '',
     leftTruncated: !!state.leftTruncated,
@@ -51,7 +33,6 @@ function normalize(
         : DEFAULT_STATE.selectedTypes,
     leftLabel: state.leftLabel || DEFAULT_STATE.leftLabel,
     rightLabel: state.rightLabel || DEFAULT_STATE.rightLabel,
-    options: { ...DEFAULT_OPTIONS, ...(state.options || {}) },
   };
 }
 
@@ -94,7 +75,11 @@ export async function loadCompareState(): Promise<JsonCompareUIState> {
     const fromStore = state?.jsonCompareUIState;
     if (
       fromStore &&
-      (fromStore.leftJson || fromStore.rightJson || fromStore.tableFilter)
+      (fromStore.leftJson ||
+        fromStore.rightJson ||
+        fromStore.tableFilter ||
+        (fromStore.arrayOrderDefaultApplied &&
+          fromStore.options?.ignoreArrayOrder === false))
     ) {
       return normalize(fromStore);
     }

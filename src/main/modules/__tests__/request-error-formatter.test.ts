@@ -38,7 +38,7 @@ describe('request-error-formatter.ts', () => {
       ['ETIMEDOUT', 'Connection Timeout'],
       ['ECONNRESET', 'Connection Reset'],
       ['CERT_HAS_EXPIRED', 'SSL Certificate Expired'],
-      ['SELF_SIGNED_CERT_IN_CHAIN', 'Self-Signed Certificate'],
+      ['SELF_SIGNED_CERT_IN_CHAIN', 'Untrusted Certificate Chain'],
       ['ERR_TLS_CERT_ALTNAME_INVALID', 'TLS/SSL Error'],
       ['ERR_INVALID_URL', 'Invalid URL'],
       ['UNKNOWN', 'Request Failed'],
@@ -67,6 +67,20 @@ describe('request-error-formatter.ts', () => {
       expect(new Date(payload.timestamp as string).toISOString()).toBe(
         payload.timestamp
       );
+    });
+
+    it('explains issuer trust failures without suggesting a verification bypass', () => {
+      const payload = parseJson(
+        RequestErrorFormatter.formatNetworkError(
+          { code: 'SELF_SIGNED_CERT_IN_CHAIN' },
+          'https://example.test'
+        )
+      );
+      expect(payload.details).toContain('before the HTTP request was sent');
+      expect(payload.suggestions).toContainEqual(
+        expect.stringContaining('issuer')
+      );
+      expect(JSON.stringify(payload)).not.toMatch(/disable|bypass/i);
     });
 
     it('includes ENOTFOUND-specific suggestions', () => {

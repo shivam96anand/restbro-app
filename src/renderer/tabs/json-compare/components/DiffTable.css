@@ -24,7 +24,7 @@
 
 .filter-input {
   flex: 1;
-  min-width: 240px;
+  min-width: 100px;
   background: rgba(255, 255, 255, 0.02);
   color: var(--text-primary);
   border: 1px solid rgba(255, 255, 255, 0.06);
@@ -332,9 +332,19 @@
 
 /* ---------- new components: counts, expand panel, selection ---------- */
 
-.filter-input--value {
-  flex: 1;
-  min-width: 200px;
+@media (max-width: 1000px) {
+  .diff-table-controls {
+    padding: 6px 10px;
+    gap: 6px;
+  }
+
+  .diff-table-controls .filter-input {
+    padding: 6px 8px;
+  }
+
+  .diff-table-header {
+    padding: 6px 10px;
+  }
 }
 
 .type-filter-btn {

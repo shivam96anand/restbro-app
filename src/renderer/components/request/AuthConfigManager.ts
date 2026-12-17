@@ -1,3 +1,4 @@
+import { loadAuthFields, readAuthFields } from './auth-fields';
 import { OAuthTokenContext } from './OAuth2Manager';
 import { OAuth2Manager } from './OAuth2Manager';
 import { UIHelpers } from './UIHelpers';
@@ -127,21 +128,9 @@ export class AuthConfigManager {
     const authConfig = document.getElementById('auth-config');
     if (!authConfig) return;
 
-    const config: Record<string, string> = {};
-    const inputs = authConfig.querySelectorAll('input, select');
-
-    inputs.forEach((input) => {
-      const field = (input as HTMLElement).dataset.field;
-      const value = (input as HTMLInputElement | HTMLSelectElement).value;
-
-      if (field) {
-        config[field] = value;
-      }
-    });
-
     this.onAuthUpdate({
       type: authType,
-      config,
+      config: readAuthFields(),
     });
   }
 
@@ -175,16 +164,7 @@ export class AuthConfigManager {
         if (auth.type === 'oauth2') {
           this.oauth2Manager.loadConfig(auth.config);
         } else {
-          const authConfig = document.getElementById('auth-config');
-          Object.entries(auth.config).forEach(([field, value]) => {
-            const input = authConfig?.querySelector(
-              `[data-field="${field}"]`
-            ) as HTMLInputElement | null;
-            if (input) {
-              input.value = value;
-              input.dispatchEvent(new Event('input', { bubbles: true }));
-            }
-          });
+          loadAuthFields(auth.config);
         }
       } finally {
         this.oauth2Manager.setLoadingState(false);

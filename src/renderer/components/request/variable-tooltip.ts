@@ -61,19 +61,21 @@ export function createVariableTooltip(
     variableName: string,
     currentValue: string | undefined,
     source: string
-  ) => void,
-  secret = false
+  ) => void
 ): HTMLDivElement {
   const tooltip = document.createElement('div');
   tooltip.className = 'variable-tooltip';
 
   const nameDiv = document.createElement('div');
   nameDiv.className = 'variable-tooltip-name';
-  nameDiv.textContent = variableName;
+  nameDiv.textContent =
+    parseVariableReference(variableName)?.scope === 'env'
+      ? variableName.replace('@env.', '')
+      : variableName;
 
   const valueDiv = document.createElement('div');
   valueDiv.className = 'variable-tooltip-value';
-  valueDiv.textContent = secret ? '••••••' : (value ?? 'Not defined');
+  valueDiv.textContent = value ?? 'Not defined';
   if (value === undefined) {
     valueDiv.classList.add('undefined');
   }

@@ -381,6 +381,44 @@ describe('store-manager.ts', () => {
   });
 
   describe('migrations / backward-compat', () => {
+    it('enables unordered arrays once on upgrade and keeps later preferences on restart', async () => {
+      vi.mocked(existsSync).mockReturnValue(true);
+      vi.mocked(readFile).mockResolvedValue(
+        JSON.stringify({
+          jsonCompareUIState: {
+            leftJson: '[1,2]',
+            rightJson: '[2,1]',
+            options: { ignoreArrayOrder: false, caseInsensitive: true },
+          },
+        })
+      );
+      await storeManager.initialize();
+      const upgraded = storeManager.getState().jsonCompareUIState!;
+      expect(upgraded).toMatchObject({
+        leftJson: '[1,2]',
+        rightJson: '[2,1]',
+        arrayOrderDefaultApplied: true,
+        options: { ignoreArrayOrder: true, caseInsensitive: true },
+      });
+
+      storeManager.setState({
+        jsonCompareUIState: {
+          ...upgraded,
+          differencesPercent: 65,
+          options: { ...upgraded.options, ignoreArrayOrder: false },
+        },
+      });
+      await storeManager.flush();
+      vi.mocked(readFile).mockResolvedValue(
+        vi.mocked(writeFile).mock.calls.at(-1)![1] as string
+      );
+      await storeManager.initialize();
+      expect(storeManager.getState().jsonCompareUIState).toMatchObject({
+        differencesPercent: 65,
+        options: { ignoreArrayOrder: false, caseInsensitive: true },
+      });
+    });
+
     it('file missing environments key gets default empty array', async () => {
       vi.mocked(existsSync).mockReturnValue(true);
       vi.mocked(readFile).mockResolvedValue(

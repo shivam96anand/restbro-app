@@ -1,11 +1,11 @@
 {
   "name": "restbro",
-  "version": "1.16.0",
+  "version": "1.17.0",
   "description": "A modern API testing tool similar to Postman and Insomnia",
   "main": "dist/main/main/index.js",
   "scripts": {
     "build": "npm run build:main && npm run build:preload && npm run build:renderer",
-    "build:main": "tsc -p src/main",
+    "build:main": "tsc -p src/main && node build/bundle-public-roots.cjs",
     "build:preload": "tsc -p src/preload",
     "build:renderer": "webpack --mode production",
     "dev": "npm run build:main && concurrently \"npm run watch:main\" \"npm run dev:renderer\"",

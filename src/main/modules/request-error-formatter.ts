@@ -105,7 +105,7 @@ export class RequestErrorFormatter {
     if (error.code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE')
       return 'SSL Certificate Invalid';
     if (error.code === 'SELF_SIGNED_CERT_IN_CHAIN')
-      return 'Self-Signed Certificate';
+      return 'Untrusted Certificate Chain';
     if (error.code?.startsWith('ERR_TLS_')) return 'TLS/SSL Error';
     if (error.code === 'ERR_INVALID_URL') return 'Invalid URL';
     if (error.code === 'ERR_INVALID_PROTOCOL') return 'Invalid Protocol';
@@ -135,7 +135,7 @@ export class RequestErrorFormatter {
       return 'The SSL certificate has expired. The server needs to renew its certificate.';
     }
     if (code === 'SELF_SIGNED_CERT_IN_CHAIN') {
-      return 'The server is using a self-signed certificate which cannot be verified.';
+      return 'Restbro could not verify the certificate chain against its trusted issuers. The TLS handshake failed before the HTTP request was sent.';
     }
 
     return error.message || 'An unknown error occurred during the request';
@@ -161,13 +161,16 @@ export class RequestErrorFormatter {
       suggestions.push('Increase the default timeout in Settings');
       suggestions.push('Check if the server is slow to respond');
       suggestions.push('Verify your network connection');
-    } else if (
-      code === 'CERT_HAS_EXPIRED' ||
-      code === 'SELF_SIGNED_CERT_IN_CHAIN'
-    ) {
-      suggestions.push('Contact the API provider to fix their SSL certificate');
+    } else if (code === 'SELF_SIGNED_CERT_IN_CHAIN') {
       suggestions.push(
-        'For development only: You can disable SSL verification (not recommended for production)'
+        'Check the certificate issuer and update Restbro if its trusted roots are out of date.'
+      );
+      suggestions.push(
+        'If a proxy inspects HTTPS traffic, ask your administrator which CA certificate to trust.'
+      );
+    } else if (code === 'CERT_HAS_EXPIRED') {
+      suggestions.push(
+        'Contact the API provider to renew the expired certificate.'
       );
     } else {
       suggestions.push('Check the request configuration');

@@ -8,7 +8,11 @@ import {
   showAutocomplete,
   cleanupAutocomplete,
 } from '../variable-autocomplete';
+import { RequestFormHandler } from '../request-form-handler';
 import { resolveVariable } from '../variable-detection';
+import { addVariableHighlighting } from '../variable-highlighting';
+import { addVariableTooltips } from '../variable-input-tooltips';
+import { removeGlobalTooltip } from '../variable-tooltip';
 
 const env = {
   id: 'e',
@@ -24,8 +28,119 @@ const folders = { host: 'folder', empty: '' };
 const input = document.createElement('input');
 
 afterEach(() => {
+  removeGlobalTooltip();
   cleanupAutocomplete(input);
   document.body.replaceChildren();
+});
+
+it('edits and displays saved environment URL references without exposing their scope prefix', () => {
+  document.body.innerHTML =
+    '<input id="request-url"><div id="url-preview"><span class="url-preview__value"></span></div>';
+  const field = document.querySelector('input')!;
+  const update = vi.fn();
+  const form = new RequestFormHandler(update);
+  form.setupRequestForm();
+  form.loadBasicRequestData({
+    method: 'GET',
+    url: '{{@env.host}}/{{@env.empty:fallback}}/{{host}}',
+  } as ApiRequest);
+  form.setVariableContext({
+    activeEnvironment: env,
+    globals,
+    folderVars: folders,
+  });
+  form.refreshAllInputHighlighting();
+  expect(field.value).toBe('{{host}}/{{empty:fallback}}/{{host}}');
+  expect(document.querySelector('.url-preview__value')?.textContent).toBe(
+    'env/fallback/env'
+  );
+  const highlight = document.querySelector('.variable-highlight')!;
+  expect(highlight.textContent).toBe('{{host}}');
+  highlight.dispatchEvent(new MouseEvent('mouseenter'));
+  expect(document.querySelector('.variable-tooltip-name')?.textContent).toBe(
+    'host'
+  );
+  expect(document.querySelector('.variable-tooltip-value')?.textContent).toBe(
+    'env'
+  );
+  field.setRangeText('api/', 0, 0, 'end');
+  field.dispatchEvent(new Event('input'));
+  expect(update).toHaveBeenLastCalledWith({
+    url: 'api/{{@env.host}}/{{@env.empty:fallback}}/{{host}}',
+  });
+  form.loadBasicRequestData({ method: 'GET', url: '{{host}}' } as ApiRequest);
+  field.setRangeText('/new', field.value.length, field.value.length, 'end');
+  field.dispatchEvent(new Event('input'));
+  expect(update).toHaveBeenLastCalledWith({ url: '{{host}}/new' });
+});
+
+it('keeps the caret in visible URL coordinates and saves the chosen environment binding', () => {
+  document.body.innerHTML = '<input id="request-url">';
+  const field = document.querySelector('input')!;
+  const update = vi.fn();
+  const form = new RequestFormHandler(update);
+  form.setupRequestForm();
+  form.setVariableContext({
+    activeEnvironment: env,
+    globals,
+    folderVars: folders,
+  });
+  field.value = '{{ho:default}}/items';
+  field.setSelectionRange(4, 4);
+  field.dispatchEvent(new Event('input'));
+  handleAutocompleteKeydown(
+    new KeyboardEvent('keydown', { key: 'Enter' }),
+    field
+  );
+  expect(field.value).toBe('{{host:default}}/items');
+  expect(field.selectionStart).toBe(field.value.indexOf('/items'));
+  expect(update).toHaveBeenLastCalledWith({
+    url: '{{@env.host:default}}/items',
+  });
+  field.setRangeText(
+    '/v1',
+    field.selectionStart!,
+    field.selectionStart!,
+    'end'
+  );
+  field.dispatchEvent(new Event('input'));
+  expect(update).toHaveBeenLastCalledWith({
+    url: '{{@env.host:default}}/v1/items',
+  });
+});
+
+it('reveals the environment secret when hovering a highlighted password reference', () => {
+  const field = document.createElement('input');
+  field.type = 'password';
+  field.value = '{{host}}';
+  document.body.append(field);
+  addVariableHighlighting(field, env, globals, folders);
+  const highlight = document.querySelector('.variable-highlight')!;
+  expect(highlight.textContent).toBe('{{host}}');
+  highlight.dispatchEvent(new MouseEvent('mouseenter'));
+  expect(document.querySelector('.variable-tooltip-value')?.textContent).toBe(
+    'env'
+  );
+});
+
+it('reveals a scoped secret in the body tooltip and dismisses it on leaving', () => {
+  vi.useFakeTimers();
+  try {
+    const field = document.createElement('textarea');
+    field.value = '{{@global.host}}';
+    document.body.append(field);
+    addVariableTooltips(field, env, globals, folders);
+    field.dispatchEvent(new MouseEvent('mouseenter'));
+    field.dispatchEvent(new MouseEvent('mousemove'));
+    expect(document.querySelector('.variable-tooltip-value')?.textContent).toBe(
+      'global'
+    );
+    field.dispatchEvent(new MouseEvent('mouseleave'));
+    vi.runAllTimers();
+    expect(document.querySelector('.variable-tooltip')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('offers all sources with the same name, masks secrets, and replaces the complete existing reference', () => {

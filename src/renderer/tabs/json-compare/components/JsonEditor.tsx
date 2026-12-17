@@ -17,6 +17,10 @@ import React, {
 } from 'react';
 import * as monaco from 'monaco-editor';
 import { getRestbroMonacoTheme } from '../../../utils/monaco-restbro-theme';
+import {
+  parseJsonErrorOffset,
+  validateJsonText,
+} from '../../../components/request/json-error-position';
 import type { DiffDecoration } from '../types';
 import { findTextRangeForPath } from '../utils/diffMap';
 import Icon from './Icon';
@@ -26,6 +30,8 @@ interface JsonEditorProps {
   value: string;
   onChange: (value: string) => void;
   label: string;
+  side: 'left' | 'right';
+  onCopy: () => void;
   decorations: DiffDecoration[];
   onValidityChange: (valid: boolean, error?: string) => void;
   onDropFile?: (file: File) => void;
@@ -36,9 +42,31 @@ export interface JsonEditorRef {
   focusEditor: () => void;
 }
 
+function errorPosition(model: monaco.editor.ITextModel, message: string) {
+  const offset = parseJsonErrorOffset(message);
+  if (offset !== null) return model.getPositionAt(offset);
+  if (/unexpected end of JSON/i.test(message))
+    return model.getPositionAt(model.getValueLength());
+  const marker = monaco.editor
+    .getModelMarkers({ resource: model.uri })
+    .find((item) => item.severity === monaco.MarkerSeverity.Error);
+  return marker
+    ? new monaco.Position(marker.startLineNumber, marker.startColumn)
+    : null;
+}
+
 const JsonEditor = forwardRef<JsonEditorRef, JsonEditorProps>(
   (
-    { value, onChange, label, decorations, onValidityChange, onDropFile },
+    {
+      value,
+      onChange,
+      label,
+      side,
+      onCopy,
+      decorations,
+      onValidityChange,
+      onDropFile,
+    },
     ref
   ) => {
     const containerRef = useRef<HTMLDivElement>(null);
@@ -48,32 +76,16 @@ const JsonEditor = forwardRef<JsonEditorRef, JsonEditorProps>(
     const validationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
       null
     );
-    const [isValid, setIsValid] = useState(true);
     const [errorMsg, setErrorMsg] = useState('');
     const [isDragging, setIsDragging] = useState(false);
 
     const validateJson = useCallback(
       (text: string) => {
-        if (!text.trim()) {
-          clearErrorDecorations();
-          setIsValid(true);
-          setErrorMsg('');
-          onValidityChange(true);
-          return;
-        }
-        try {
-          JSON.parse(text);
-          clearErrorDecorations();
-          setIsValid(true);
-          setErrorMsg('');
-          onValidityChange(true);
-        } catch (err) {
-          const msg = (err as Error).message;
-          addErrorDecoration(msg);
-          setIsValid(false);
-          setErrorMsg(msg);
-          onValidityChange(false, msg);
-        }
+        const { valid, error } = validateJsonText(text);
+        setErrorMsg(error ?? '');
+        if (error) addErrorDecoration(error);
+        else clearErrorDecorations();
+        onValidityChange(valid, error);
       },
       [onValidityChange]
     );
@@ -97,15 +109,13 @@ const JsonEditor = forwardRef<JsonEditorRef, JsonEditorProps>(
 
     const addErrorDecoration = (errorMessage: string) => {
       if (!editorRef.current) return;
-      const m = errorMessage.match(/position (\d+)/);
-      if (!m) {
+      const model = editorRef.current.getModel();
+      if (!model) return;
+      const pos = errorPosition(model, errorMessage);
+      if (!pos) {
         clearErrorDecorations();
         return;
       }
-      const position = parseInt(m[1], 10);
-      const model = editorRef.current.getModel();
-      if (!model) return;
-      const pos = model.getPositionAt(position);
       errorDecorationsRef.current = editorRef.current.deltaDecorations(
         errorDecorationsRef.current,
         [
@@ -128,7 +138,6 @@ const JsonEditor = forwardRef<JsonEditorRef, JsonEditorProps>(
           },
         ]
       );
-      editorRef.current.revealPositionInCenter(pos);
     };
 
     /** Jump the caret to the reported syntax error. */
@@ -136,11 +145,11 @@ const JsonEditor = forwardRef<JsonEditorRef, JsonEditorProps>(
       const editor = editorRef.current;
       const model = editor?.getModel();
       if (!editor || !model) return;
-      const m = /position (\d+)/.exec(errorMsg);
-      if (!m) return;
-      const pos = model.getPositionAt(parseInt(m[1], 10));
-      editor.setPosition(pos);
-      editor.revealPositionInCenter(pos);
+      const pos = errorPosition(model, errorMsg);
+      if (pos) {
+        editor.setPosition(pos);
+        editor.revealPositionInCenterIfOutsideViewport(pos);
+      }
       editor.focus();
     };
 
@@ -162,7 +171,11 @@ const JsonEditor = forwardRef<JsonEditorRef, JsonEditorProps>(
         },
         // Copy as plain text only (no syntax-highlighted HTML on the clipboard).
         copyWithSyntaxHighlighting: false,
+        ariaLabel: `${side === 'left' ? 'Left' : 'Right'} JSON editor`,
         fontSize: 12,
+        lineHeight: 19,
+        padding: { top: 8, bottom: 8 },
+        renderLineHighlightOnlyWhenFocus: true,
         lineNumbers: 'on',
         folding: true,
         formatOnPaste: true,
@@ -309,30 +322,43 @@ const JsonEditor = forwardRef<JsonEditorRef, JsonEditorProps>(
 
     return (
       <div
+        data-side={side}
         className={`json-editor-wrapper ${isDragging ? 'is-dragging' : ''}`}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
       >
         <div className="json-editor-header">
-          <span className="editor-label">{label}</span>
-          <span
-            className={`validity-badge ${isValid ? 'valid' : 'invalid'}`}
-            role="status"
-            aria-live="polite"
-            title={errorMsg || (isValid ? 'Valid JSON' : 'Invalid JSON')}
-          >
-            <Icon name={isValid ? 'check' : 'close'} />
-            {isValid ? 'Valid' : 'Invalid'}
+          <Icon
+            name={side === 'left' ? 'pane-left' : 'pane-right'}
+            className="editor-side-icon"
+          />
+          <span className="editor-label" title={label}>
+            {label}
           </span>
-          {!isValid && errorMsg && (
+          <button
+            type="button"
+            className="compare-action-btn compare-copy"
+            title={`Copy ${side} JSON`}
+            aria-label={`Copy ${side} JSON`}
+            onClick={onCopy}
+            disabled={!value}
+          >
+            <Icon name="copy" /> Copy
+          </button>
+        </div>
+        <div className="json-editor-feedback" role="status" aria-atomic="true">
+          {errorMsg && (
             <button
               type="button"
               className="json-editor-error"
-              title="Go to the error"
+              title={`Focus ${side} JSON editor: ${errorMsg}`}
               onClick={revealError}
             >
-              {errorMsg}
+              <Icon name="alert" />
+              <span>
+                <strong>Invalid JSON</strong> {errorMsg}
+              </span>
             </button>
           )}
         </div>

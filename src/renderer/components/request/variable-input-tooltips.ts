@@ -54,7 +54,7 @@ export function addVariableTooltips(
     const name = variable[1].trim();
 
     // Resolve the variable
-    const { value, source, secret } = resolveVariable(
+    const { value, source } = resolveVariable(
       name,
       activeEnvironment,
       globals,
@@ -72,14 +72,7 @@ export function addVariableTooltips(
     };
 
     // Create and position new tooltip
-    const tooltip = createVariableTooltip(
-      name,
-      value,
-      source,
-      handleCopy,
-      undefined,
-      secret
-    );
+    const tooltip = createVariableTooltip(name, value, source, handleCopy);
     setGlobalTooltip(tooltip);
     document.body.appendChild(tooltip);
 
@@ -107,29 +100,15 @@ export function addVariableTooltips(
 
   const handleMouseLeave = () => {
     isMouseOver = false;
+    const tooltip = getGlobalTooltip();
     // Delay hiding to allow moving mouse to tooltip
     setTimeout(() => {
-      const globalTooltip = getGlobalTooltip();
-      if (!isMouseOver && globalTooltip) {
-        // Check if mouse is over the tooltip
-        const tooltipRect = globalTooltip.getBoundingClientRect();
-        const isOverTooltip =
-          document.elementFromPoint(
-            tooltipRect.left + tooltipRect.width / 2,
-            tooltipRect.top + tooltipRect.height / 2
-          ) === globalTooltip ||
-          globalTooltip.contains(
-            document.elementFromPoint(
-              tooltipRect.left + tooltipRect.width / 2,
-              tooltipRect.top + tooltipRect.height / 2
-            ) as Node
-          );
-
-        if (!isOverTooltip) {
+      if (!isMouseOver && tooltip && tooltip === getGlobalTooltip()) {
+        if (!tooltip.matches(':hover')) {
           hideTooltip();
         } else {
           // Add mouse leave handler to tooltip itself
-          globalTooltip.addEventListener(
+          tooltip.addEventListener(
             'mouseleave',
             () => {
               hideTooltip();

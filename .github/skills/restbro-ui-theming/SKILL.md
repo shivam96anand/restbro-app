@@ -120,7 +120,8 @@ Hard rules:
   pushed to the innermost list/body.
 - Empty states are centered, `--text-secondary`, ~12px, `opacity: 0.6`.
 - Resizable splits go through `resizeManager` (`utils/resize-manager.ts`), not
-  ad-hoc mouse handlers.
+  ad-hoc mouse handlers. For dynamically mounted horizontal dividers, call
+  `resizeManager.bindHorizontalSplit` and dispose the binding on unmount.
 - Respect the `layoutMode` setting (`horizontal` / `vertical`) for request/response splits.
 
 ## 8. Self-check before finishing

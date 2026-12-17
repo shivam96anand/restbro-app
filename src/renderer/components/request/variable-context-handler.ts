@@ -7,6 +7,10 @@ import {
 import { setupAutocomplete } from './variable-autocomplete';
 import { resolveTemplate } from './request-variable-resolver';
 import { buildUrlWithParams } from './request-builder-utils';
+import {
+  readTemplateInput,
+  displayEnvironmentReferences,
+} from './variable-input-display';
 import { UIHelpers } from './UIHelpers';
 
 /**
@@ -228,8 +232,7 @@ export class VariableContextHandler {
       const authConfig = document.getElementById('auth-config');
       if (!authConfig) return;
 
-      // CRITICAL: Attach input listeners FIRST (synchronously) to avoid race condition
-      // with loadConfigToDOM() setTimeout that loads values
+      // Attach before loadAuthFields dispatches the initial input events.
       const inputs = authConfig.querySelectorAll(
         'input[type="text"], input[type="password"]'
       );
@@ -247,14 +250,6 @@ export class VariableContextHandler {
           setupAutocomplete(inputElement, () => this.getVariableContext());
         }
       });
-
-      // IMPORTANT: Use already-loaded context instead of reloading from cache
-      // The context has already been loaded by refreshVariableTooltips() with the correct collectionId
-      // Reloading from cache can give stale data or wrong folder variables
-
-      // Don't try to highlight now - inputs are empty at this point
-      // The setTimeout in loadConfigToDOM will populate values and dispatch input events
-      // which will trigger refreshInputHighlight with the correct context
     } catch (error) {
       console.error('Failed to initialize auth tooltips:', error);
     }
@@ -404,7 +399,7 @@ export class VariableContextHandler {
       }
     };
 
-    const raw = urlInput.value;
+    const raw = readTemplateInput(urlInput);
     if (!raw) {
       clear();
       return;
@@ -426,10 +421,11 @@ export class VariableContextHandler {
       // visible — regardless of whether variables were resolved or query
       // params were appended. `raw` is non-empty here, so `finalUrl` is too.
       if (finalUrl) {
-        urlInput.title = `Resolved: ${finalUrl}`;
+        const displayUrl = displayEnvironmentReferences(finalUrl);
+        urlInput.title = `Resolved: ${displayUrl}`;
         if (valueEl) {
-          valueEl.textContent = finalUrl;
-          valueEl.title = finalUrl;
+          valueEl.textContent = displayUrl;
+          valueEl.title = displayUrl;
         }
         previewEl?.classList.add('is-visible');
       } else {

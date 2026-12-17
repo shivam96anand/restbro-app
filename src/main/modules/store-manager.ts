@@ -1,4 +1,5 @@
 import { app } from 'electron';
+import { restoreJsonCompareDefaults } from '../../shared/json-compare-state';
 import { join } from 'path';
 import {
   writeFileSync,
@@ -63,23 +64,6 @@ const defaultJsonViewerUIState: JsonViewerUIState = {
   requestAccessOrder: [],
 };
 
-const defaultJsonCompareUIState: JsonCompareUIState = {
-  leftJson: '',
-  rightJson: '',
-  tableFilter: '',
-  valueFilter: '',
-  selectedTypes: ['added', 'removed', 'changed'],
-  leftLabel: 'Left',
-  rightLabel: 'Right',
-  options: {
-    sortKeys: false,
-    ignoreArrayOrder: true,
-    caseInsensitive: false,
-    ignoreStringWhitespace: false,
-    ignorePaths: [],
-  },
-};
-
 /** Per-side JSON cap for json-compare persistence (~256 KB). */
 const JSON_COMPARE_MAX_SIDE_CHARS = 256 * 1024;
 
@@ -114,7 +98,7 @@ const defaultState: AppState = {
   globals: defaultGlobals,
   collectionsUIState: defaultCollectionsUIState,
   jsonViewerUIState: defaultJsonViewerUIState,
-  jsonCompareUIState: defaultJsonCompareUIState,
+  jsonCompareUIState: restoreJsonCompareDefaults(),
   notepad: defaultNotepadState,
   mockServers: defaultMockServersState,
   hasCompletedThemeOnboarding: false,
@@ -395,14 +379,9 @@ class StoreManager {
         sanitizedLoaded.collectionsUIState || defaultCollectionsUIState,
       jsonViewerUIState:
         sanitizedLoaded.jsonViewerUIState || defaultJsonViewerUIState,
-      jsonCompareUIState: {
-        ...defaultJsonCompareUIState,
-        ...(sanitizedLoaded.jsonCompareUIState || {}),
-        options: {
-          ...defaultJsonCompareUIState.options,
-          ...(sanitizedLoaded.jsonCompareUIState?.options || {}),
-        },
-      },
+      jsonCompareUIState: restoreJsonCompareDefaults(
+        sanitizedLoaded.jsonCompareUIState
+      ),
       notepad: sanitizedLoaded.notepad || defaultNotepadState,
       navOrder: this.resolveNavOrder(sanitizedLoaded.navOrder),
       mockServers: sanitizedLoaded.mockServers || defaultMockServersState,

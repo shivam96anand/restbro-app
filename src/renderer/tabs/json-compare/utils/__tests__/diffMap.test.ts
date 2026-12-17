@@ -63,6 +63,20 @@ describe('buildDiffRows', () => {
     });
   });
 
+  it('compares a replacement of the entire document as one change at the root', () => {
+    expect(buildDiffRows([null, { pending: true }])).toEqual([
+      {
+        path: '',
+        type: 'changed',
+        leftValue: null,
+        rightValue: { pending: true },
+      },
+    ]);
+    expect(buildDiffRows([false, 0])).toEqual([
+      { path: '', type: 'changed', leftValue: false, rightValue: 0 },
+    ]);
+  });
+
   it('detects changed values ([old, new])', () => {
     const delta = { status: ['active', 'inactive'] };
     const rows = buildDiffRows(delta);

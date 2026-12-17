@@ -1,3 +1,4 @@
+import { bindFullscreenDialog } from '../response-viewer/fullscreen-dialog';
 import { JsonViewer } from '../JsonViewer';
 import { MonacoJsonEditor } from '../request/MonacoJsonEditor';
 import { showJsonExportModal } from '../export-modal';
@@ -27,7 +28,6 @@ export class JsonViewerUtilities {
             <button id="fs-expand-btn" class="response-action-btn" title="Expand all JSON nodes">Expand</button>
             <button id="fs-top-btn" class="response-action-btn" title="Scroll to top">Top</button>
             <button id="fs-bottom-btn" class="response-action-btn" title="Scroll to bottom">Bottom</button>
-            <button class="close-btn">×</button>
           </div>
         </div>
         <div class="modal-body">
@@ -38,6 +38,7 @@ export class JsonViewerUtilities {
 
     document.body.appendChild(modal);
 
+    const close = bindFullscreenDialog(modal);
     const fullscreenViewer = new JsonViewer('fullscreen-json-viewer', {
       showLineNumbers: true,
     });
@@ -155,29 +156,7 @@ export class JsonViewerUtilities {
       });
       document.dispatchEvent(askAIEvent);
 
-      // Close modal without toast notification
-      document.body.removeChild(modal);
-      // No toast notification
-    });
-
-    const closeBtn = modal.querySelector('.close-btn') as HTMLButtonElement;
-    closeBtn.addEventListener('click', () => {
-      document.body.removeChild(modal);
-    });
-
-    const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        document.body.removeChild(modal);
-        document.removeEventListener('keydown', handleEscape);
-      }
-    };
-    document.addEventListener('keydown', handleEscape);
-
-    modal.addEventListener('click', (e) => {
-      if (e.target === modal) {
-        document.body.removeChild(modal);
-        document.removeEventListener('keydown', handleEscape);
-      }
+      close();
     });
   }
 
@@ -203,7 +182,6 @@ export class JsonViewerUtilities {
             <button id="fs-expand-btn" class="response-action-btn" title="Expand all JSON nodes">Expand</button>
             <button id="fs-top-btn" class="response-action-btn" title="Scroll to top">Top</button>
             <button id="fs-bottom-btn" class="response-action-btn" title="Scroll to bottom">Bottom</button>
-            <button class="close-btn">×</button>
           </div>
         </div>
         <div class="modal-body">
@@ -276,29 +254,7 @@ export class JsonViewerUtilities {
       fullscreenEditor.scrollToBottom();
     });
 
-    const cleanup = () => {
-      fullscreenEditor.dispose();
-      if (modal.parentNode) {
-        document.body.removeChild(modal);
-      }
-      document.removeEventListener('keydown', handleEscape);
-    };
-
-    const closeBtn = modal.querySelector('.close-btn') as HTMLButtonElement;
-    closeBtn.addEventListener('click', cleanup);
-
-    const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        cleanup();
-      }
-    };
-    document.addEventListener('keydown', handleEscape);
-
-    modal.addEventListener('click', (e) => {
-      if (e.target === modal) {
-        cleanup();
-      }
-    });
+    bindFullscreenDialog(modal, () => fullscreenEditor.dispose());
   }
 
   private static showToast(message: string, type: string = 'info'): void {

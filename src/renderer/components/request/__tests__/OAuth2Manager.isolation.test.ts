@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OAuth2Manager } from '../OAuth2Manager';
 import { AuthConfigManager } from '../AuthConfigManager';
 import { VariableResolver } from '../VariableResolver';
+import { VariableContextHandler } from '../variable-context-handler';
 import { UIHelpers } from '../UIHelpers';
 import { OAuthResult } from '../../../../shared/types';
 
@@ -61,6 +62,116 @@ describe('OAuth editor isolation', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('hides environment prefixes while editing and keeps them for Get Token', async () => {
+    const context = new VariableContextHandler();
+    context.setVariableContext({
+      activeEnvironment: {
+        id: 'test',
+        name: 'Test',
+        variables: {
+          CLIENT_ID: 'env-id',
+          TOKEN_URL_SIT: 'https://example.test',
+        },
+      },
+      globals: { variables: { CLIENT_ID: 'global-id' } },
+      folderVars: {},
+    });
+    const config = {
+      tokenUrl: '{{@env.TOKEN_URL_SIT}}',
+      clientId: '{{@env.CLIENT_ID}}',
+      clientSecret: '{{CLIENT_SECRET}}',
+      audience: '{{@global.audience}}',
+    };
+    auth.load({ type: 'oauth2', config }, 'folder-A', 'A');
+    context.initializeAuthTooltips();
+    context.refreshAuthInputHighlighting();
+    const field = (name: string): HTMLInputElement =>
+      document.querySelector<HTMLInputElement>(`[data-field="${name}"]`)!;
+    const url = field('tokenUrl');
+    expect(url.value).toBe('{{TOKEN_URL_SIT}}');
+    expect(field('clientId').value).toBe('{{CLIENT_ID}}');
+    expect(field('clientSecret').value).toBe('{{CLIENT_SECRET}}');
+    expect(field('audience').value).toBe(config.audience);
+    expect(document.querySelector('.variable-highlight')?.textContent).toBe(
+      url.value
+    );
+    url.setRangeText('/token', url.value.length, url.value.length, 'end');
+    url.dispatchEvent(new Event('input', { bubbles: true }));
+    const edited = { ...config, tokenUrl: '{{@env.TOKEN_URL_SIT}}/token' };
+    expect(updates).toHaveBeenLastCalledWith(expect.objectContaining(edited));
+
+    Object.assign(window.restbro, {
+      store: {
+        get: vi.fn().mockResolvedValue({
+          activeEnvironmentId: 'test',
+          environments: [context.getActiveEnvironment()],
+          globals: { variables: { audience: 'test' } },
+          collections: [],
+          openTabs: [
+            {
+              request: {
+                id: 'A',
+                variables: { CLIENT_ID: 'local-id', CLIENT_SECRET: 'dummy' },
+              },
+            },
+          ],
+        }),
+      },
+    });
+    const actual = new VariableResolver();
+    vi.mocked(resolver.resolveConfig).mockImplementation(
+      actual.resolveConfig.bind(actual)
+    );
+    const operation = manager['handleGetToken']();
+    expect(resolver.resolveConfig).toHaveBeenCalledWith(
+      expect.objectContaining(edited),
+      'folder-A',
+      undefined,
+      'A'
+    );
+    finish({ success: false, error: 'Test complete' });
+    await operation;
+    expect(startFlow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tokenUrl: 'https://example.test/token',
+        clientId: 'env-id',
+        clientSecret: 'dummy',
+        audience: 'test',
+      }),
+      { requestId: 'A' }
+    );
+  });
+
+  it('preserves the source of a picker selection alongside unscoped Basic Auth fields', () => {
+    auth.load({
+      type: 'basic',
+      config: { username: '{{name}}', password: '{{pass}}' },
+    });
+    const context = new VariableContextHandler();
+    context.setVariableContext({
+      activeEnvironment: {
+        id: 'env',
+        name: 'Env',
+        variables: { name: 'test' },
+      },
+      globals: { variables: {} },
+      folderVars: {},
+    });
+    context.initializeAuthTooltips();
+    const input = document.querySelector<HTMLInputElement>(
+      '[data-field="username"]'
+    )!;
+    input.setSelectionRange(6, 6);
+    input.click();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(input.value).toBe('{{name}}');
+    expect(input.selectionStart).toBe(input.value.length);
+    expect(updates).toHaveBeenLastCalledWith({
+      type: 'basic',
+      config: { username: '{{@env.name}}', password: '{{pass}}' },
+    });
   });
 
   it('uses the displayed authentication method for new and older requests', async () => {

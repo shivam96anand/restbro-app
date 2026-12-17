@@ -122,7 +122,7 @@ const DiffTable = forwardRef<DiffTableNavApi, DiffTableProps>(
       if (!el) return;
       const update = () => {
         const h = Math.floor(el.clientHeight);
-        if (h > 0) setListViewportHeight(h);
+        setListViewportHeight(h);
       };
       update();
       if (typeof ResizeObserver === 'undefined') {
@@ -255,10 +255,7 @@ const DiffTable = forwardRef<DiffTableNavApi, DiffTableProps>(
     };
 
     const contentHeight = filteredRows.length * ROW_HEIGHT;
-    const listHeight = Math.max(
-      ROW_HEIGHT,
-      Math.min(contentHeight || ROW_HEIGHT, listViewportHeight)
-    );
+    const listHeight = Math.min(contentHeight, listViewportHeight);
 
     return (
       <div className="diff-table-wrapper">

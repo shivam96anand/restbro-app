@@ -83,6 +83,22 @@ describe('persist (JSON Compare state)', () => {
     expect(state.options?.ignoreArrayOrder).toBe(true);
   });
 
+  it('keeps an explicit opt-out with empty editors when legacy data exists', async () => {
+    const state = await loadCompareState();
+    await saveCompareState({
+      ...state,
+      options: { ...state.options, ignoreArrayOrder: false },
+    });
+    localStorage.setItem(
+      'restbro.jsonCompare.v1',
+      JSON.stringify({ leftJson: '[1]' })
+    );
+
+    const restored = await loadCompareState();
+    expect(restored.leftJson).toBe('');
+    expect(restored.options?.ignoreArrayOrder).toBe(false);
+  });
+
   it('migrates legacy localStorage state into the store on first load', async () => {
     localStorage.setItem(
       'restbro.jsonCompare.v1',

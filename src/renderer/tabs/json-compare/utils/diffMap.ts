@@ -32,10 +32,25 @@ export function toJsonPointer(pathSegments: string[]): string {
  * Builds flat list of diff rows from jsondiffpatch delta
  */
 export function buildDiffRows(
-  delta: Delta | undefined,
+  delta: Delta | unknown[] | undefined,
   basePath: string[] = []
 ): DiffRow[] {
   if (!delta) return [];
+
+  // A leaf tuple can describe the entire document as well as a nested value.
+  if (Array.isArray(delta)) {
+    const path = toJsonPointer(basePath);
+    const [left, right, kind] = delta;
+    if (delta.length === 1) return [{ path, type: 'added', rightValue: left }];
+    if (delta.length === 2)
+      return [{ path, type: 'changed', leftValue: left, rightValue: right }];
+    if (delta.length === 3 && right === 0 && kind === 0) {
+      return [{ path, type: 'removed', leftValue: left }];
+    }
+    if (delta.length === 3 && kind === 2) return [{ path, type: 'changed' }];
+    // Move tuples represent the same array element at another index.
+    return [];
+  }
 
   const rows: DiffRow[] = [];
   const isArrayDelta = delta['_t'] === 'a';
@@ -54,36 +69,10 @@ export function buildDiffRows(
         ? key.slice(1)
         : key;
 
-    const currentPath = [...basePath, pathKey];
-    const pathStr = toJsonPointer(currentPath);
-
-    if (Array.isArray(value)) {
-      // jsondiffpatch array format:
-      //   [newValue]          = added
-      //   [oldValue, 0, 0]    = deleted
-      //   [oldValue, newValue]= changed (simple replacement)
-      //   [patch, 0, 2]       = text diff (string longer than textDiff.minLength)
-      //   ["", newIdx, 3]     = array item moved (detectMove)
-      if (value.length === 1) {
-        rows.push({ path: pathStr, type: 'added', rightValue: value[0] });
-      } else if (value.length === 3 && value[1] === 0 && value[2] === 0) {
-        rows.push({ path: pathStr, type: 'removed', leftValue: value[0] });
-      } else if (value.length === 2) {
-        rows.push({
-          path: pathStr,
-          type: 'changed',
-          leftValue: value[0],
-          rightValue: value[1],
-        });
-      } else if (value.length === 3 && value[2] === 2) {
-        // Text diff format — old/new not directly available without applying the patch.
-        // Show as changed; values are retrieved from the parsed JSON by the caller if needed.
-        rows.push({ path: pathStr, type: 'changed' });
-      }
-      // value[2] === 3 = array move; skip (item still exists, just reordered)
-    } else if (typeof value === 'object' && value !== null) {
-      // Nested object/array delta — recurse
-      rows.push(...buildDiffRows(value as Delta, currentPath));
+    if (typeof value === 'object' && value !== null) {
+      rows.push(
+        ...buildDiffRows(value as Delta | unknown[], [...basePath, pathKey])
+      );
     }
   }
 

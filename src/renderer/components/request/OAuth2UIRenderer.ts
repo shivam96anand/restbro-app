@@ -2,6 +2,7 @@
  * OAuth2UIRenderer - Handles rendering of OAuth 2.0 UI elements
  * Manages HTML generation and event listener attachment for OAuth components
  */
+import { loadAuthFields, readAuthFields } from './auth-fields';
 import { iconHtml } from '../../utils/icons';
 
 export const clientAuthenticationOptions = `
@@ -231,44 +232,13 @@ export class OAuth2UIRenderer {
    * Gets OAuth configuration from DOM inputs
    */
   getConfigFromDOM(): Record<string, string> {
-    const authConfig = document.getElementById('auth-config');
-    if (!authConfig) return {};
-
-    const config: Record<string, string> = {};
-    const inputs = authConfig.querySelectorAll('input, select');
-
-    inputs.forEach((input) => {
-      const field = (input as HTMLElement).dataset.field;
-      const value = (input as HTMLInputElement | HTMLSelectElement).value;
-
-      if (field) {
-        config[field] = value;
-      }
-    });
-
-    return config;
+    return readAuthFields();
   }
 
-  /**
-   * Loads OAuth configuration into the UI
-   */
   loadConfigToDOM(config: Record<string, string>): void {
-    const authConfig = document.getElementById('auth-config');
-    if (authConfig) {
-      // Saved requests predating this control used form-encoded Basic auth.
-      const credentials =
-        config.credentials ||
-        (Object.keys(config).length ? 'headers' : 'basic');
-      Object.entries({ ...config, credentials }).forEach(([field, value]) => {
-        const input = authConfig.querySelector(
-          `[data-field="${field}"]`
-        ) as HTMLInputElement;
-        if (input) {
-          input.value = value;
-          // Trigger input event to refresh variable highlighting
-          input.dispatchEvent(new Event('input', { bubbles: true }));
-        }
-      });
-    }
+    // Saved requests predating this control used form-encoded Basic auth.
+    const credentials =
+      config.credentials || (Object.keys(config).length ? 'headers' : 'basic');
+    loadAuthFields({ ...config, credentials });
   }
 }

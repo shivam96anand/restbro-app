@@ -13,7 +13,7 @@ import { URL } from 'url';
 import { RequestBuilder } from './request-builder';
 import { RequestErrorFormatter } from './request-error-formatter';
 import { sendLocalhostRequest } from './localhost-connection';
-import { getHttpsAgentForRequest } from './https-agent-cache';
+import { getRequestTlsOptions } from './https-agent-cache';
 import {
   DEFAULT_REQUEST_TIMEOUT_MS,
   DEFAULT_MAX_RESPONSE_BYTES,
@@ -325,14 +325,8 @@ class RequestManager {
             path: parsedUrl.pathname + parsedUrl.search,
             method: updatedRequest.method,
             headers: cleanHeaders,
+            ...(isHttps ? getRequestTlsOptions(updatedRequest) : {}),
           };
-
-          // Build mTLS / insecure-TLS agent (cached by cert fingerprint so
-          // repeat calls to the same host reuse the keep-alive connection).
-          if (isHttps) {
-            const agent = getHttpsAgentForRequest(updatedRequest);
-            if (agent) options.agent = agent;
-          }
 
           // Apply HTTP proxy for non-HTTPS (simple proxy) targets
           if (proxyEnabled && proxyUrl && !isHttps) {

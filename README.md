@@ -231,7 +231,7 @@ This will:
 ### Build Commands
 
 - `npm run build` - Build all processes (main, preload, renderer)
-- `npm run build:main` - Build main process only
+- `npm run build:main` - Build the main process and package the build runtime’s public Mozilla CA certificates for HTTPS requests
 - `npm run build:preload` - Build preload script only
 - `npm run build:renderer` - Build renderer process only
 - `npm run clean` - Remove all build artifacts
@@ -493,7 +493,7 @@ src/
    - Create an **Environment** from the top dropdown
    - Add variables (e.g., `baseUrl`, `authToken`)
    - Use in requests: `{{baseUrl}}/api/{{endpoint}}`
-   - Type `{{` and pick a source to bind that occurrence to a specific value. For example, `{{@global.baseUrl}}`, `{{@folder.baseUrl}}`, and `{{@env.baseUrl}}` select workspace globals, the nearest defining folder, and the active environment. You can mix these in one request.
+   - Type `{{` and pick a source to bind that occurrence to a specific value. For example, `{{@global.baseUrl}}`, `{{@folder.baseUrl}}`, and `{{@env.baseUrl}}` select workspace globals, the nearest defining folder, and the active environment. In the URL bar and Auth fields, an environment reference appears as `{{baseUrl}}` and stays bound to the active environment. You can mix sources in one request.
    - Set folder-level variables for organization
    - Use **Global Variables** for workspace-wide values
 

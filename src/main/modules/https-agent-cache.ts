@@ -1,4 +1,7 @@
 import * as https from 'https';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import { createSecureContext, type SecureContext } from 'tls';
 import * as crypto from 'crypto';
 import type { ApiRequest } from '../../shared/types';
 import { parseKeystoreJks, parseTruststoreJks } from './jks-parser';
@@ -19,6 +22,40 @@ import { parseKeystoreJks, parseTruststoreJks } from './jks-parser';
  */
 
 const agentCache = new Map<string, https.Agent>();
+
+let publicContext: SecureContext | null | undefined;
+
+/** The app build carries a newer Mozilla snapshot than Electron 26. Set the
+ * context on the connection so a configured CONNECT proxy still owns its socket.
+ * An explicit context replaces Node's CA list, so leave custom trust alone. */
+export function getRequestTlsOptions(request: ApiRequest): {
+  agent?: https.Agent;
+  secureContext?: SecureContext;
+} {
+  const agent = getHttpsAgentForRequest(request);
+  if (agent) return { agent };
+  if (
+    !process.versions.electron ||
+    !process.versions.node.startsWith('18.') ||
+    process.env.NODE_EXTRA_CA_CERTS ||
+    process.env.NODE_OPTIONS?.includes('--use-openssl-ca') ||
+    process.execArgv.includes('--use-openssl-ca')
+  )
+    return {};
+
+  if (publicContext === undefined) {
+    try {
+      publicContext = createSecureContext({
+        ca: readFileSync(join(__dirname, 'public-roots.pem')),
+      });
+    } catch (error) {
+      // A standalone tsc build may lack the asset. Keep Node's verified defaults.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      publicContext = null;
+    }
+  }
+  return publicContext ? { secureContext: publicContext } : {};
+}
 
 /**
  * Build (or return a cached) https.Agent for a request. Returns `undefined`
@@ -104,4 +141,5 @@ export function clearHttpsAgentCache(): void {
     agent.destroy();
   }
   agentCache.clear();
+  publicContext = undefined;
 }

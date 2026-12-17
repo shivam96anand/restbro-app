@@ -236,6 +236,7 @@ describe('ResponseViewer', () => {
 });
 
 describe('large, single-line inventory responses', () => {
+  let container: HTMLElement;
   let viewer: ResponseViewer;
   const response = (body: string, timestamp = 1) => ({
     body,
@@ -249,7 +250,8 @@ describe('large, single-line inventory responses', () => {
 
   beforeEach(() => {
     document.body.replaceChildren();
-    viewer = new ResponseViewer(createContainer(), {
+    container = createContainer();
+    viewer = new ResponseViewer(container, {
       prettyConfig: {},
       rawConfig: { wrapLines: true, fontSize: 12 },
       headersConfig: { showSize: true, groupByType: false },
@@ -401,6 +403,76 @@ describe('large, single-line inventory responses', () => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     expect(panel.parentNode).toBe(document.body);
     expect(document.querySelector('.json-fullscreen-modal')).toBeNull();
+    viewer.destroy();
+  });
+
+  it('captures Escape before the focused editor consumes it and restores focus', async () => {
+    container.className = 'response-panel';
+    await viewer.displayResponse(response('{"id":1}'));
+    const opener = document.createElement('button');
+    opener.id = 'enlarge-btn';
+    container.append(opener);
+    viewer.openFullscreen();
+    const button = document.querySelector<HTMLButtonElement>(
+      '.json-fullscreen-modal .close-btn'
+    )!;
+    expect(button.querySelector('svg.ui-icon')).toBeTruthy();
+    expect(button.getAttribute('aria-keyshortcuts')).toBe('Escape');
+    expect(document.activeElement).toBe(button);
+    const editor = document.createElement('textarea');
+    container.append(editor);
+    editor.addEventListener('keydown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    editor.focus();
+    editor.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      })
+    );
+    expect(container.parentElement).toBe(document.body);
+    expect(document.activeElement).toBe(opener);
+    viewer.openFullscreen();
+    document
+      .querySelector<HTMLButtonElement>('.json-fullscreen-modal .close-btn')!
+      .click();
+    expect(container.parentElement).toBe(document.body);
+    viewer.destroy();
+  });
+
+  it('leaves Escape to a nested search or export then restores the response once', async () => {
+    container.className = 'response-panel';
+    await viewer.displayResponse(response('{"id":1}'));
+    viewer.openFullscreen();
+    const modal = document.querySelector<HTMLElement>(
+      '.json-fullscreen-modal'
+    )!;
+    for (const className of ['find-widget visible', 'export-modal-overlay']) {
+      const overlay = document.createElement('div');
+      overlay.className = className;
+      container.append(overlay);
+      const escape = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      overlay.dispatchEvent(escape);
+      expect(escape.defaultPrevented).toBe(false);
+      expect(modal.isConnected).toBe(true);
+      overlay.remove();
+    }
+    modal.click();
+    expect(modal.isConnected).toBe(false);
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(false);
     viewer.destroy();
   });
 

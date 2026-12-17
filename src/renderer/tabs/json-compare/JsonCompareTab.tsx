@@ -8,18 +8,23 @@
  *  - render toolbar, options panel, both editors, diff table
  */
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import JsonEditor, { JsonEditorRef } from './components/JsonEditor';
 import DiffTable, { DiffTableNavApi } from './components/DiffTable';
+import CompareWorkspace from './components/CompareWorkspace';
+import CompareHeader from './components/CompareHeader';
 import CompareToolbar from './components/CompareToolbar';
 import CompareOptionsPanel from './components/CompareOptionsPanel';
 import { useJsonDiff } from './hooks/useJsonDiff';
 import { useComparePersistence } from './hooks/useComparePersistence';
 import { useCompareShortcuts } from './hooks/useCompareShortcuts';
-import {
-  diffRowsToJsonPatch,
-  diffRowsToMarkdown,
-} from './utils/exportDiff';
+import { diffRowsToJsonPatch, diffRowsToMarkdown } from './utils/exportDiff';
 import './styles.css';
 
 /** Best-effort clipboard write that survives Electron sandboxes. */
@@ -66,10 +71,11 @@ const JsonCompareTab: React.FC = () => {
 
   const [leftValid, setLeftValid] = useState(true);
   const [rightValid, setRightValid] = useState(true);
-  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [ignorePathsOpen, setIgnorePathsOpen] = useState(false);
   const [exportMenu, setExportMenu] = useState<{
     x: number;
-    y: number;
+    top?: number;
+    bottom?: number;
   } | null>(null);
   const [exportToast, setExportToast] = useState<string | null>(null);
 
@@ -87,13 +93,10 @@ const JsonCompareTab: React.FC = () => {
     { compareOptions }
   );
 
-  const handleNavigate = useCallback(
-    (path: string, side: 'left' | 'right') => {
-      if (side === 'left') leftEditorRef.current?.revealPath(path);
-      else rightEditorRef.current?.revealPath(path);
-    },
-    []
-  );
+  const handleNavigate = useCallback((path: string, side: 'left' | 'right') => {
+    if (side === 'left') leftEditorRef.current?.revealPath(path);
+    else rightEditorRef.current?.revealPath(path);
+  }, []);
 
   const handleNextDiff = useCallback(() => tableRef.current?.step(1), []);
   const handlePrevDiff = useCallback(() => tableRef.current?.step(-1), []);
@@ -250,7 +253,11 @@ const JsonCompareTab: React.FC = () => {
   // ---------- export ----------
   const openExportMenu = useCallback((e: React.MouseEvent) => {
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    setExportMenu({ x: rect.right, y: rect.bottom + 6 });
+    const vertical =
+      rect.top < window.innerHeight / 2
+        ? { top: rect.top }
+        : { bottom: window.innerHeight - rect.bottom };
+    setExportMenu({ x: rect.right + 6, ...vertical });
   }, []);
 
   const showToast = useCallback((msg: string) => {
@@ -259,7 +266,9 @@ const JsonCompareTab: React.FC = () => {
   }, []);
 
   const buildExportPayload = useCallback(
-    (kind: 'patch' | 'markdown'): { text: string; mime: string; ext: string } => {
+    (
+      kind: 'patch' | 'markdown'
+    ): { text: string; mime: string; ext: string } => {
       if (!result) return { text: '', mime: 'text/plain', ext: 'txt' };
       if (kind === 'markdown') {
         return {
@@ -344,10 +353,18 @@ const JsonCompareTab: React.FC = () => {
     setRight(text);
   }, []);
 
+  function copySide(side: 'left' | 'right') {
+    const text = side === 'left' ? state.leftJson : state.rightJson;
+    void copyText(text).then((ok) =>
+      showToast(
+        ok ? `${side === 'left' ? 'Left' : 'Right'} JSON copied` : 'Copy failed'
+      )
+    );
+  }
+
   // ---------- derived ----------
   const stats = result?.stats;
   const totalDiffs = result?.rows.length ?? 0;
-  const diffTime = stats?.totalTime ?? 0;
   const identical =
     leftValid &&
     rightValid &&
@@ -365,50 +382,16 @@ const JsonCompareTab: React.FC = () => {
     [result?.rightDecorations]
   );
 
+  const resizeDifferences = useCallback(
+    (differencesPercent: number) =>
+      setState((s) => ({ ...s, differencesPercent })),
+    [setState]
+  );
+
   if (!loaded) return null;
 
   return (
     <div className="json-compare-container">
-      <CompareToolbar
-        stats={stats}
-        totalDiffs={totalDiffs}
-        diffTime={diffTime}
-        workerUnavailable={workerUnavailable}
-        truncated={{
-          left: state.leftTruncated,
-          right: state.rightTruncated,
-        }}
-        identical={identical}
-        onSwap={() =>
-          setState((s) => ({
-            ...s,
-            leftJson: s.rightJson,
-            rightJson: s.leftJson,
-          }))
-        }
-        onClear={() =>
-          setState((s) => ({ ...s, leftJson: '', rightJson: '', leftLabel: 'Left', rightLabel: 'Right' }))
-        }
-        onCopyLeft={() => {
-          void copyText(state.leftJson).then((ok) =>
-            showToast(ok ? 'Left JSON copied' : 'Copy failed')
-          );
-        }}
-        onCopyRight={() => {
-          void copyText(state.rightJson).then((ok) =>
-            showToast(ok ? 'Right JSON copied' : 'Copy failed')
-          );
-        }}
-        onFormatBoth={handleFormatBoth}
-        onMinifyBoth={handleMinifyBoth}
-        onSortKeysToggle={handleSortKeysToggle}
-        sortKeysActive={!!compareOptions?.sortKeys}
-        onToggleOptions={() => setOptionsOpen((o) => !o)}
-        optionsOpen={optionsOpen}
-        onExportMenu={openExportMenu}
-        exportDisabled={!result || result.rows.length === 0}
-      />
-
       {exportMenu && (
         <div
           className="export-menu"
@@ -416,8 +399,9 @@ const JsonCompareTab: React.FC = () => {
           aria-label="Export diff"
           style={{
             position: 'fixed',
-            top: exportMenu.y,
-            left: Math.max(8, exportMenu.x - 240),
+            top: exportMenu.top,
+            bottom: exportMenu.bottom,
+            left: exportMenu.x,
             zIndex: 1000,
           }}
         >
@@ -467,7 +451,7 @@ const JsonCompareTab: React.FC = () => {
         </div>
       )}
 
-      {optionsOpen && (
+      {ignorePathsOpen && (
         <CompareOptionsPanel
           options={compareOptions || {}}
           onChange={(next) =>
@@ -476,66 +460,123 @@ const JsonCompareTab: React.FC = () => {
         />
       )}
 
-      <div className="json-compare-body">
-        <div className="editors-container">
-          <div className="editor-pane">
-            <JsonEditor
-              ref={leftEditorRef}
-              value={state.leftJson}
-              onChange={setLeft}
-              label={state.leftLabel || 'Left'}
-              decorations={decorationsLeft}
-              onValidityChange={setLeftValid}
-              onDropFile={onDropLeft}
-            />
-          </div>
-          <div className="editor-pane">
-            <JsonEditor
-              ref={rightEditorRef}
-              value={state.rightJson}
-              onChange={setRight}
-              label={state.rightLabel || 'Right'}
-              decorations={decorationsRight}
-              onValidityChange={setRightValid}
-              onDropFile={onDropRight}
-            />
-          </div>
-        </div>
+      <CompareWorkspace
+        percent={state.differencesPercent ?? 50}
+        onResize={resizeDifferences}
+        editors={
+          <>
+            <div className="editor-pane">
+              <JsonEditor
+                ref={leftEditorRef}
+                side="left"
+                onCopy={() => copySide('left')}
+                value={state.leftJson}
+                onChange={setLeft}
+                label={state.leftLabel || 'Left'}
+                decorations={decorationsLeft}
+                onValidityChange={setLeftValid}
+                onDropFile={onDropLeft}
+              />
+            </div>
+            <div className="compare-middle">
+              <CompareHeader
+                total={totalDiffs}
+                stats={stats}
+                workerUnavailable={workerUnavailable}
+                truncated={!!(state.leftTruncated || state.rightTruncated)}
+              />
 
-        <div className="diff-table-container">
-          {!leftValid || !rightValid ? (
-            <div className="empty-state">
-              <p>Fix JSON errors to see differences</p>
+              <CompareToolbar
+                options={compareOptions || {}}
+                onChange={(options) => setState((s) => ({ ...s, options }))}
+                onSwap={() =>
+                  setState((s) => ({
+                    ...s,
+                    leftJson: s.rightJson,
+                    rightJson: s.leftJson,
+                    leftLabel: s.rightLabel === 'Right' ? 'Left' : s.rightLabel,
+                    rightLabel: s.leftLabel === 'Left' ? 'Right' : s.leftLabel,
+                    leftTruncated: s.rightTruncated,
+                    rightTruncated: s.leftTruncated,
+                  }))
+                }
+                onClear={() =>
+                  setState((s) => ({
+                    ...s,
+                    leftJson: '',
+                    rightJson: '',
+                    leftLabel: 'Left',
+                    rightLabel: 'Right',
+                    leftTruncated: false,
+                    rightTruncated: false,
+                  }))
+                }
+                onFormatBoth={handleFormatBoth}
+                onMinifyBoth={handleMinifyBoth}
+                onSortKeysToggle={handleSortKeysToggle}
+                sortKeysActive={!!compareOptions?.sortKeys}
+                onToggleIgnorePaths={() => setIgnorePathsOpen((o) => !o)}
+                ignorePathsOpen={ignorePathsOpen}
+                onExportMenu={openExportMenu}
+                exportDisabled={!result || result.rows.length === 0}
+              />
             </div>
-          ) : status === 'error' ? (
-            <div className="empty-state empty-state--error">
-              <p>Compare failed: {error || 'Unknown error'}</p>
+            <div className="editor-pane">
+              <JsonEditor
+                ref={rightEditorRef}
+                side="right"
+                onCopy={() => copySide('right')}
+                value={state.rightJson}
+                onChange={setRight}
+                label={state.rightLabel || 'Right'}
+                decorations={decorationsRight}
+                onValidityChange={setRightValid}
+                onDropFile={onDropRight}
+              />
             </div>
-          ) : identical ? (
-            <div className="empty-state empty-state--success">
-              <p>✓ Both documents are identical</p>
-            </div>
-          ) : (
-            <DiffTable
-              ref={tableRef}
-              rows={result?.rows || []}
-              onNavigate={handleNavigate}
-              searchFilter={state.tableFilter}
-              onSearchFilterChange={(v) =>
-                setState((s) => ({ ...s, tableFilter: v }))
-              }
-              valueFilter={state.valueFilter || ''}
-              onValueFilterChange={(v) =>
-                setState((s) => ({ ...s, valueFilter: v }))
-              }
-              selectedTypes={state.selectedTypes}
-              onSelectedTypesChange={(types) =>
-                setState((s) => ({ ...s, selectedTypes: types }))
-              }
-            />
-          )}
-        </div>
-      </div>
+          </>
+        }
+      >
+        {!leftValid || !rightValid ? (
+          <div className="empty-state">
+            <p>Fix JSON errors to see differences</p>
+          </div>
+        ) : status === 'error' ? (
+          <div className="empty-state empty-state--error">
+            <p>Compare failed: {error || 'Unknown error'}</p>
+          </div>
+        ) : !state.leftJson.trim() || !state.rightJson.trim() ? (
+          <div className="empty-state">
+            <p>Enter JSON in both panes to see differences</p>
+          </div>
+        ) : !result ? (
+          <div className="empty-state" role="status">
+            <p>Comparing…</p>
+          </div>
+        ) : identical ? (
+          <div className="empty-state empty-state--success">
+            <p>✓ Both documents are identical</p>
+          </div>
+        ) : (
+          <DiffTable
+            ref={tableRef}
+            rows={result?.rows || []}
+            onNavigate={handleNavigate}
+            searchFilter={state.tableFilter}
+            onSearchFilterChange={(v) =>
+              setState((s) => ({ ...s, tableFilter: v }))
+            }
+            valueFilter={state.valueFilter || ''}
+            onValueFilterChange={(v) =>
+              setState((s) => ({ ...s, valueFilter: v }))
+            }
+            selectedTypes={state.selectedTypes}
+            onSelectedTypesChange={(types) =>
+              setState((s) => ({ ...s, selectedTypes: types }))
+            }
+          />
+        )}
+      </CompareWorkspace>
     </div>
   );
 };

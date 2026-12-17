@@ -1,11 +1,4 @@
-/**
- * Hook: load + persist JsonCompareUIState through the main-process StoreManager.
- *
- * - Loads once on mount.
- * - Persists changes with a 1 s debounce (size cap is enforced in main).
- * - Flushes pending writes on unmount.
- */
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   loadCompareState,
   saveCompareState,
@@ -18,58 +11,58 @@ const PERSIST_DEBOUNCE_MS = 1000;
 export function useComparePersistence(): {
   loaded: boolean;
   state: JsonCompareUIState;
-  setState: (updater: (s: JsonCompareUIState) => JsonCompareUIState) => void;
+  setState: (update: (s: JsonCompareUIState) => JsonCompareUIState) => void;
 } {
   const [loaded, setLoaded] = useState(false);
-  const [state, setStateInternal] = useState<JsonCompareUIState>(
-    DEFAULT_COMPARE_STATE
-  );
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const latestRef = useRef<JsonCompareUIState>(DEFAULT_COMPARE_STATE);
+  const [state, setStateInternal] = useState(DEFAULT_COMPARE_STATE);
+  const latest = useRef(DEFAULT_COMPARE_STATE);
+  const timer = useRef<ReturnType<typeof setTimeout>>();
+
+  const flush = useCallback(() => {
+    clearTimeout(timer.current);
+    timer.current = undefined;
+    void saveCompareState(latest.current);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
-    void loadCompareState().then((s) => {
+    void loadCompareState().then((restored) => {
       if (cancelled) return;
-      latestRef.current = s;
-      setStateInternal(s);
+      latest.current = restored;
+      setStateInternal(restored);
       setLoaded(true);
     });
-    return () => {
+    const flushPending = (): void => {
+      if (timer.current !== undefined) flush();
+    };
+    window.addEventListener('pagehide', flushPending);
+    return (): void => {
       cancelled = true;
+      window.removeEventListener('pagehide', flushPending);
+      flushPending();
     };
-  }, []);
+  }, [flush]);
 
-  // Persist on change, debounced.
-  useEffect(() => {
-    if (!loaded) return;
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => {
-      void saveCompareState(latestRef.current);
-    }, PERSIST_DEBOUNCE_MS);
-    return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-    };
-  }, [state, loaded]);
-
-  // Flush on unmount.
-  useEffect(() => {
-    return () => {
-      if (timerRef.current) {
-        clearTimeout(timerRef.current);
-        timerRef.current = null;
+  const setState = useCallback(
+    (update: (s: JsonCompareUIState) => JsonCompareUIState) => {
+      const previous = latest.current;
+      const next = update(previous);
+      latest.current = next;
+      setStateInternal(next);
+      clearTimeout(timer.current);
+      // Send discrete preferences to the store as soon as the user changes them.
+      // Text edits can be large, so coalesce those writes.
+      if (
+        next.options !== previous.options ||
+        next.differencesPercent !== previous.differencesPercent
+      ) {
+        flush();
+      } else {
+        timer.current = setTimeout(flush, PERSIST_DEBOUNCE_MS);
       }
-      if (loaded) void saveCompareState(latestRef.current);
-    };
-  }, []);
-
-  const setState = (updater: (s: JsonCompareUIState) => JsonCompareUIState) => {
-    setStateInternal((prev) => {
-      const next = updater(prev);
-      latestRef.current = next;
-      return next;
-    });
-  };
+    },
+    [flush]
+  );
 
   return { loaded, state, setState };
 }

@@ -3,6 +3,7 @@
  * fullscreen modal (same `.json-fullscreen-modal` markup so styling is shared)
  * but is backed by a read-only Monaco XML editor.
  */
+import { bindFullscreenDialog } from './fullscreen-dialog';
 import { MonacoXmlEditor } from '../request/MonacoXmlEditor';
 
 export function openFullscreenXml(xml: string, hasSoapFault = false): void {
@@ -21,7 +22,6 @@ export function openFullscreenXml(xml: string, hasSoapFault = false): void {
           <button id="fs-xml-expand-btn" class="response-action-btn" title="Expand all">Expand</button>
           <button id="fs-xml-top-btn" class="response-action-btn" title="Scroll to top">Top</button>
           <button id="fs-xml-bottom-btn" class="response-action-btn" title="Scroll to bottom">Bottom</button>
-          <button class="close-btn">&times;</button>
         </div>
       </div>
       <div class="modal-body">
@@ -58,19 +58,5 @@ export function openFullscreenXml(xml: string, hasSoapFault = false): void {
   on('fs-xml-top-btn', () => editor.scrollToTop());
   on('fs-xml-bottom-btn', () => editor.scrollToBottom());
 
-  const handleEscape = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape') cleanup();
-  };
-
-  function cleanup(): void {
-    editor.dispose();
-    modal.remove();
-    document.removeEventListener('keydown', handleEscape);
-  }
-
-  modal.querySelector('.close-btn')?.addEventListener('click', cleanup);
-  modal.addEventListener('click', (e) => {
-    if (e.target === modal) cleanup();
-  });
-  document.addEventListener('keydown', handleEscape);
+  bindFullscreenDialog(modal, () => editor.dispose());
 }

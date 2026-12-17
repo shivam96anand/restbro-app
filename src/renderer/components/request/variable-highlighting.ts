@@ -4,6 +4,10 @@
  */
 
 import { Environment } from '../../../shared/types';
+import {
+  readTemplateInput,
+  displayEnvironmentReferences,
+} from './variable-input-display';
 import { detectVariables, resolveVariable } from './variable-detection';
 import {
   createVariableTooltip,
@@ -21,7 +25,9 @@ export function addVariableHighlighting(
   globals: { variables: Record<string, string> },
   folderVars?: Record<string, string>
 ): void {
-  const text = inputElement.value;
+  const compact =
+    inputElement.id === 'request-url' || !!inputElement.closest('#auth-config');
+  const text = compact ? readTemplateInput(inputElement) : inputElement.value;
   const variables = detectVariables(text);
   const highlightId =
     inputElement.dataset.variableHighlightId ||
@@ -147,10 +153,13 @@ export function addVariableHighlighting(
     // Add highlighted variable
     const varSpan = document.createElement('span');
     varSpan.className = 'variable-highlight';
-    varSpan.textContent = text.substring(variable.start, variable.end);
+    const placeholder = text.substring(variable.start, variable.end);
+    varSpan.textContent = compact
+      ? displayEnvironmentReferences(placeholder)
+      : placeholder;
 
     // Resolve variable to determine if it's defined
-    const { value, source, secret } = resolveVariable(
+    const { value, source } = resolveVariable(
       variable.name,
       activeEnvironment,
       globals,
@@ -192,9 +201,7 @@ export function addVariableHighlighting(
         variable.name,
         value,
         source,
-        handleCopy,
-        undefined,
-        secret
+        handleCopy
       );
       setGlobalTooltip(tooltip);
       document.body.appendChild(tooltip);

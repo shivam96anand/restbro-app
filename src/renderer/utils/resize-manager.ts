@@ -33,6 +33,56 @@ export class ResizeManager {
     window.addEventListener('resize', () => this.rebalanceLayoutWidths());
   }
 
+  /** Bind a divider in a dynamically mounted layout. Report the lower pane's share. */
+  bindHorizontalSplit(
+    handle: HTMLElement,
+    container: HTMLElement,
+    onPreview: (percent: number | null) => void,
+    onCommit: (percent: number) => void
+  ): () => void {
+    const listeners = new AbortController();
+    const options = { signal: listeners.signal };
+    let offset = 0;
+    const percentAt = (y: number) => {
+      const bounds = container.getBoundingClientRect();
+      const available = Math.max(1, bounds.height - handle.offsetHeight);
+      return Math.round(100 * (1 - (y - bounds.top - offset) / available));
+    };
+
+    handle.addEventListener(
+      'pointerdown',
+      (event) => {
+        if (!event.isPrimary || event.button !== 0) return;
+        offset = event.clientY - handle.getBoundingClientRect().top;
+        handle.setPointerCapture(event.pointerId);
+      },
+      options
+    );
+    handle.addEventListener(
+      'pointermove',
+      (event) => {
+        if (handle.hasPointerCapture(event.pointerId))
+          onPreview(percentAt(event.clientY));
+      },
+      options
+    );
+    handle.addEventListener(
+      'pointerup',
+      (event) => {
+        if (!handle.hasPointerCapture(event.pointerId)) return;
+        onCommit(percentAt(event.clientY));
+        handle.releasePointerCapture(event.pointerId);
+      },
+      options
+    );
+    handle.addEventListener(
+      'lostpointercapture',
+      () => onPreview(null),
+      options
+    );
+    return () => listeners.abort();
+  }
+
   private startResize(event: MouseEvent, handle: HTMLElement): void {
     if (event.button !== 0) return;
     const panel = handle.closest<HTMLElement>(

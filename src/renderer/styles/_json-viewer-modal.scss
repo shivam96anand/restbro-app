@@ -42,7 +42,7 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
-      padding: 16px 24px;
+      padding: 10px 16px 10px 20px;
       background: rgba(255, 255, 255, 0.02);
       border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 
@@ -110,24 +110,33 @@
       }
 
       .close-btn {
-        background: rgba(255, 255, 255, 0.03);
-        border: 1px solid rgba(255, 255, 255, 0.08);
-        border-radius: 8px;
-        color: var(--text-secondary);
-        font-size: 20px;
-        cursor: pointer;
-        padding: 8px 10px;
-        transition: all 0.2s ease;
-        margin-left: 12px;
-        display: flex;
+        display: inline-flex;
         align-items: center;
         justify-content: center;
+        flex: 0 0 32px;
+        width: 32px;
+        height: 32px;
+        margin-left: 12px;
+        padding: 0;
+        border: 1px solid var(--border-color);
+        border-radius: 50%;
+        background: var(--bg-secondary);
+        color: var(--text-primary);
+        cursor: pointer;
+        transition: background 0.12s ease, border-color 0.12s ease;
 
         &:hover {
-          background: rgba(239, 68, 68, 0.15);
-          border-color: rgba(239, 68, 68, 0.3);
-          color: var(--error-color);
-          transform: scale(1.05);
+          background: var(--hover-color);
+          border-color: var(--text-secondary);
+        }
+
+        &:focus-visible {
+          outline: 2px solid var(--primary-color);
+          outline-offset: 2px;
+        }
+
+        &:active {
+          background: rgba(var(--primary-color-rgb), 0.16);
         }
       }
     }

@@ -195,6 +195,10 @@ export interface JsonCompareUIState {
   /** User-friendly side labels (defaults: "Left" / "Right"). */
   leftLabel?: string;
   rightLabel?: string;
+  /** Set after applying the one-time ignore-array-order default. */
+  arrayOrderDefaultApplied?: boolean;
+  /** Percentage of the workspace height allocated to differences. */
+  differencesPercent?: number;
   /** Comparison options. */
   options?: JsonCompareOptions;
 }

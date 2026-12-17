@@ -70,7 +70,9 @@ Existing behaviour you must not casually change:
   Variable precedence is **request > environment > folder chain (nearest
   ancestor wins) > globals**. Source-qualified references (`{{@env.name}}`, `{{@folder.name}}`, `{{@global.name}}`) select exactly that scope. Main and renderer share `src/shared/template-variables.ts`. Never override a user-supplied
   header; auto-set `Content-Type`/`Content-Length` only when absent.
-  Cancellation is keyed by request id.
+  Cancellation is keyed by request id. For standard HTTPS requests on Electron
+  26, `getRequestTlsOptions` uses the build's Mozilla CA snapshot. Preserve
+  explicit truststores, operator CA settings, hostname checks and proxy routing.
 - **OAuth** — `oauth.ts` owns shared exchanges and cancellation by request id;
   `oauth-http.ts` owns credential encoding, validation, redaction, and the
   30-second deadline (including response bodies); `oauth-flows.ts` owns browser
@@ -123,7 +125,9 @@ Rules:
   without per-response or cumulative body-size caps. Open tabs also preserve
   complete responses, including REST/SOAP stashes. Enforce history count in
   `sanitizeUpdatesForPersistence()` on both writes and loads. JSON Compare
-  remains capped at 256 KB/side.
+  remains capped at 256 KB/side. On first install or upgrade, enable Ignore array
+  order and persist `jsonCompareUIState.arrayOrderDefaultApplied`. Once set,
+  restore the saved preference and differences pane height.
 - Deleting or overwriting collections/requests requires explicit user confirmation.
 - `restoreLockUntil` intentionally drops writes during a Time Machine restore —
   don't "simplify" it away.

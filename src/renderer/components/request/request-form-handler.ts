@@ -8,6 +8,7 @@ import { setupAutocomplete } from './variable-autocomplete';
 import { VariableContextHandler } from './variable-context-handler';
 import { FormUIHandler } from './form-ui-handler';
 import { attachThemedSelect } from '../../utils/themed-select';
+import { readTemplateInput, setTemplateInput } from './variable-input-display';
 import { splitUrlAndParams } from './url-query-parser';
 
 /**
@@ -50,7 +51,7 @@ export class RequestFormHandler {
 
     if (urlInput) {
       urlInput.addEventListener('input', () => {
-        this.onRequestUpdate({ url: urlInput.value });
+        this.onRequestUpdate({ url: readTemplateInput(urlInput) });
         this.variableHandler.updateVariableIndicator(urlInput);
         if (!urlInput.dataset.variableHighlightListenerAttached) {
           this.variableHandler.refreshInputHighlight(urlInput);
@@ -136,10 +137,11 @@ export class RequestFormHandler {
    * the two can't disagree about what will actually be sent.
    */
   private extractQueryToParams(urlInput: HTMLInputElement): void {
-    const { baseUrl, params } = splitUrlAndParams(urlInput.value);
+    const { baseUrl, params } = splitUrlAndParams(readTemplateInput(urlInput));
     if (params.length === 0) return;
 
-    urlInput.value = baseUrl;
+    setTemplateInput(urlInput, baseUrl);
+    this.variableHandler.refreshAllInputHighlighting();
     this.onRequestUpdate({ url: baseUrl });
     this.variableHandler.updateVariableIndicator(urlInput);
     document.dispatchEvent(
@@ -237,7 +239,7 @@ export class RequestFormHandler {
       methodSelect.value = request.method;
       this.uiHandler.updateMethodSelectColor(methodSelect);
     }
-    if (urlInput) urlInput.value = request.url;
+    if (urlInput) setTemplateInput(urlInput, request.url);
   }
 
   clearBasicForm(): void {
@@ -252,7 +254,7 @@ export class RequestFormHandler {
       this.uiHandler.updateMethodSelectColor(methodSelect);
     }
     if (urlInput) {
-      urlInput.value = '';
+      setTemplateInput(urlInput, '');
       this.uiHandler.clearUrlInputOverlay(urlInput);
     }
   }

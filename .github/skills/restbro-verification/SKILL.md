@@ -18,6 +18,10 @@ npm test -- run     # vitest single run (what CI runs)
 CI (`.github/workflows/ci.yml`) runs `npm ci → lint → build → test -- run` on
 macOS / Node 20. Run them locally first; do not hand back failing work.
 
+`npm run build:main` also packages the build Node runtime's public Mozilla CA
+snapshot into `dist/main/main/modules/public-roots.pem`. Use a current Node
+patch release for builds. Running only `tsc` skips that asset.
+
 Useful variants: `npm run lint -- --fix`, `npm run format`,
 `npx vitest run <path>` for a focused file, `npm run test:coverage`.
 
@@ -60,7 +64,7 @@ methods). Regression tests should encode the bug, not the implementation.
 Thresholds are 80% statements/branches/functions/lines over an **explicit
 include list** in [vitest.config.ts](../../../vitest.config.ts). New
 pure-logic renderer files under `components/` are not covered automatically —
-add the path to `coverage.include` when you add a testable module. The response viewer’s raw-text layout, viewport coloring, and text-processing helpers are included, along with saved Pretty views and source-specific variable suggestions.
+add the path to `coverage.include` when you add a testable module. The response viewer’s raw-text layout, viewport coloring, and text-processing helpers are included, along with saved Pretty views and source-specific variable suggestions and the display of environment references in the URL bar and Auth fields.
 
 ## 3. Live UI verification (CDP harness)
 
