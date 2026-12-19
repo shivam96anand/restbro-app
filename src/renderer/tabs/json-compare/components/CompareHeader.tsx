@@ -4,14 +4,12 @@ import type { DiffStats } from '../types';
 interface CompareHeaderProps {
   total: number;
   stats?: DiffStats;
-  workerUnavailable: boolean;
   truncated: boolean;
 }
 
 export default function CompareHeader({
   total,
   stats,
-  workerUnavailable,
   truncated,
 }: CompareHeaderProps) {
   return (
@@ -34,14 +32,6 @@ export default function CompareHeader({
           Added <b>{stats?.added ?? 0}</b>
         </span>
       </div>
-      {workerUnavailable && (
-        <span
-          className="compare-warning"
-          title="The background worker is unavailable"
-        >
-          Inline mode
-        </span>
-      )}
       {truncated && (
         <span
           className="compare-warning"

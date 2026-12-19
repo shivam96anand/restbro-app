@@ -1,73 +1,35 @@
-# JSON Compare Feature
+# JSON Compare
 
-A production-ready JSON comparison tool integrated into Restbro.
+Restbro compares valid inputs after a 300 ms pause. The tab uses Monaco for both editors, a cancellable worker for comparisons and a virtualized results list. New input immediately invalidates previous results and disables export.
 
-## Features
+## Comparison rules
 
-- **Auto-compare**: Automatically compares JSONs 300ms after valid input
-- **Inline Highlighting**: Visual diff in Monaco editors with color-coded changes
-  - 🟢 Green = Added (exists only in Right)
-  - 🔴 Red = Removed (exists only in Left)
-  - 🟠 Amber = Changed (different values)
-- **Tabular View**: Virtualized table showing all differences
-- **Interactive Navigation**: Click table rows to focus nodes in editors
-- **Search & Filter**: Find specific paths/values, filter by change type
-- **Actions**: Swap sides, clear, copy JSON
-- **Keyboard Shortcuts**:
-  - `Cmd/Ctrl+Enter` - Force compare
-  - `Alt+↓/↑` - Next/Previous difference (planned)
-- **Persistence**: State saved to localStorage
-- **Performance**: Web Worker handles large JSONs (up to 5MB) without freezing UI
+- Object key order never affects equality. **Sort keys** orders the differences by key.
+- **Ignore array order** is on by default. Matching reserves equal values first, then pairs edited records by `id`, `_id`, `uuid` or `guid`. Duplicate counts matter. A changed record can have two pointers, shown as left → right.
+- Disable **Ignore array order** for an ordered patch. With no exclusions or normalization, applying it to the left input produces the right document. With order ignored, the patch updates the matched records in the left document and preserves their order.
+- String options affect equality. The table and exported edits keep original values. **Ignore paths** uses JSON Pointer segments, with `*` for one segment and `**` for zero or more.
+- Numbers compare by exact decimal value. Formatting preserves number tokens. Resolve duplicate keys before comparing. Ambiguous or invalid input stays intact.
+- A root replacement displays `(root)` and has the empty JSON Pointer. A property with an empty name has the pointer `/`.
+- Export uses all changes from the current comparison. Table filters only change the displayed rows.
 
-## Architecture
+## Controls and drafts
 
-```
-json-compare/
-├── JsonCompareTab.tsx          # Main React component
-├── components/
-│   ├── JsonEditor.tsx         # Monaco editor wrapper
-│   └── DiffTable.tsx          # Virtualized diff table
-├── hooks/
-│   └── useJsonDiff.ts         # Worker integration hook
-├── worker/
-│   └── diffWorker.ts          # Background diff computation
-├── utils/
-│   └── diffMap.ts             # Diff mapping utilities
-├── state/
-│   └── persist.ts             # localStorage persistence
-└── types.ts                   # TypeScript definitions
+| Shortcut | Action |
+| --- | --- |
+| Cmd/Ctrl+Enter | Compare now or retry |
+| Cmd/Ctrl+Shift+F | Format both editors |
+| Alt+Down / Alt+Up | Navigate differences |
+| Cmd/Ctrl+Z after Clear | Restore both inputs, labels and warnings before entering new data |
+
+File drops replace the corresponding source label. The main-process store saves both full drafts and preferences. Older versions may have truncated drafts. If a warning appears, replace the affected input with its original source.
+
+## Verification
+
+Run from the app root.
+
+```sh
+npm test -- run src/renderer/tabs/json-compare src/main/modules/__tests__/store-manager.test.ts
+node_modules/.bin/vite-node docs/qa/json-compare-replay.ts --check
 ```
 
-## Integration
-
-The feature is integrated via `JsonCompareTabManager` in `/src/renderer/components/JsonCompareTab.ts`, which wraps the React component for the vanilla TypeScript app architecture.
-
-## Testing
-
-Run unit tests:
-
-```bash
-npm test
-```
-
-Tests cover:
-
-- JSON Pointer conversion
-- Diff row building (adds/removes/changes)
-- Edge cases (null vs undefined, type changes, nested objects, arrays)
-
-## Dependencies
-
-- `jsondiffpatch` - Structural JSON diffing
-- `monaco-editor` - Code editor with syntax highlighting
-- `@mui/material` - UI components
-- `react-window` - Table virtualization
-
-## Future Enhancements
-
-1. More accurate AST-based path→position mapping (currently approximate)
-2. Complete Next/Prev diff navigation shortcuts
-3. Gutter overview for diff minimap
-4. Three-way merge support
-5. Custom diff rules (ignore paths/timestamps)
-6. Export diff report
+The replay uses the real worker and export code. It checks ordered equality and patch results, then checks unordered equality and membership after replay, including duplicate elements.

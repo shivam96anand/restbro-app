@@ -1,20 +1,33 @@
-import { describe, it, expect } from 'vitest';
-import { computeObjectHash } from '../objectHash';
+import { describe, expect, it } from 'vitest';
+import { compareDocuments } from '../compareDocuments';
 
-describe('computeObjectHash', () => {
-  it('returns id when present', () => {
-    expect(computeObjectHash({ id: 42, x: 1 })).toBe('42');
-    expect(computeObjectHash({ _id: 'abc' })).toBe('abc');
-    expect(computeObjectHash({ uuid: 'u' })).toBe('u');
-    expect(computeObjectHash({ guid: 'g' })).toBe('g');
+describe('array identities', () => {
+  it.each(['id', '_id', 'uuid', 'guid'])(
+    'matches an edited record by %s',
+    (name) => {
+      const first = { [name]: 42, x: 1 },
+        second = { [name]: '42', x: 2 };
+      const { rows } = compareDocuments(
+        JSON.stringify([first, second]),
+        JSON.stringify([
+          { ...second, x: 3 },
+          { ...first, x: 4 },
+        ])
+      );
+      expect(rows).toMatchObject([
+        { path: '/0/x', rightPath: '/1/x', rightValue: 4 },
+        { path: '/1/x', rightPath: '/0/x', rightValue: 3 },
+      ]);
+    }
+  );
+  it('matches anonymous items by content independent of key order', () => {
+    expect(
+      compareDocuments('[{"a":1,"b":2},0]', '[0,{"b":2,"a":1}]').rows
+    ).toEqual([]);
   });
-
-  it('falls back to JSON.stringify when no id', () => {
-    expect(computeObjectHash({ a: 1 })).toBe('{"a":1}');
-  });
-
-  it('handles primitives by combining JSON + index', () => {
-    expect(computeObjectHash('foo', 3)).toBe('"foo"#3');
-    expect(computeObjectHash(7)).toBe('7#0');
+  it('retains primitive type and multiplicity', () => {
+    expect(compareDocuments('[7,7,"7"]', '["7","7",7]').rows).toMatchObject([
+      { type: 'changed', leftValue: 7, rightValue: '7' },
+    ]);
   });
 });

@@ -1,3 +1,5 @@
+import type { SearchOptions } from './response-text';
+
 export class ResponseSearch {
   private searchContainer: HTMLElement | null = null;
   private searchInput: HTMLInputElement | null = null;
@@ -9,8 +11,33 @@ export class ResponseSearch {
   private onSearchChangeCallback: ((query: string) => void) | null = null;
   private onNavigateCallback: ((direction: number) => void) | null = null;
 
-  constructor(container: HTMLElement) {
+  readonly options?: SearchOptions;
+
+  constructor(container: HTMLElement, pretty = false) {
     this.createSearchInterface(container);
+    if (pretty) {
+      const options: SearchOptions = { pretty: true };
+      this.options = options;
+      for (const [key, label, title] of [
+        ['caseSensitive', 'Aa', 'Match case'],
+        ['wholeWord', 'ab', 'Match whole word'],
+        ['regex', '.*', 'Use regular expression'],
+      ] as const) {
+        const button = document.createElement('button');
+        button.className = 'search-nav-btn';
+        button.title = title;
+        button.textContent = label;
+        button.setAttribute('aria-label', title);
+        button.setAttribute('aria-pressed', 'false');
+        button.onclick = (): void => {
+          options[key] = !options[key];
+          button.setAttribute('aria-pressed', String(options[key]));
+          this.onSearchChangeCallback?.(this.getQuery());
+          this.focus();
+        };
+        this.resultsSpan?.before(button);
+      }
+    }
     this.setupEventListeners();
   }
 

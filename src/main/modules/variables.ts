@@ -6,7 +6,7 @@
  * Supports: nested variables, default values {{var:default}}, URL encoding
  */
 
-import { KeyValuePair } from '../../shared/types';
+import { ApiRequest, KeyValuePair } from '../../shared/types';
 import {
   ResolveOptions,
   resolveBodyVariables,
@@ -182,4 +182,51 @@ export function composeFinalRequest(
     body: resolvedBody,
     auth: resolvedAuth,
   };
+}
+
+export function unresolvedInputs(
+  updatedRequest: ApiRequest,
+  opts: ResolveOptions = {}
+): string[] {
+  const scanTargets: string[] = [updatedRequest.url];
+  if (Array.isArray(updatedRequest.headers)) {
+    updatedRequest.headers.forEach((h) => {
+      if (h.enabled) scanTargets.push(h.key, h.value);
+    });
+  } else if (updatedRequest.headers) {
+    Object.entries(updatedRequest.headers).forEach(([k, v]) => {
+      scanTargets.push(k, String(v));
+    });
+  }
+  if (Array.isArray(updatedRequest.params)) {
+    updatedRequest.params.forEach((param) => {
+      if (param.enabled !== false) scanTargets.push(param.key, param.value);
+    });
+  } else if (updatedRequest.params) {
+    Object.entries(updatedRequest.params).forEach(([key, value]) =>
+      scanTargets.push(key, String(value))
+    );
+  }
+  if (updatedRequest.body?.content) {
+    scanTargets.push(updatedRequest.body.content);
+  }
+  if (updatedRequest.body?.contentType)
+    scanTargets.push(updatedRequest.body.contentType);
+  updatedRequest.body?.formDataFields?.forEach((field) => {
+    if (!field.enabled) return;
+    scanTargets.push(field.key);
+    if (field.type === 'text') scanTargets.push(field.value);
+  });
+  if (updatedRequest.auth?.config) {
+    Object.values(updatedRequest.auth.config).forEach((v) => {
+      if (typeof v === 'string') scanTargets.push(v);
+    });
+  }
+
+  const unresolvedVarsSet = new Set<string>();
+  for (const target of scanTargets) {
+    if (typeof target !== 'string' || !target.includes('{{')) continue;
+    scanUnresolvedVars(target, opts).forEach((v) => unresolvedVarsSet.add(v));
+  }
+  return Array.from(unresolvedVarsSet);
 }

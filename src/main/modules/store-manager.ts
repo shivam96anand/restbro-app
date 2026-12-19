@@ -1,3 +1,9 @@
+import { sanitizeLoadHistory } from '../../shared/loadtest-report';
+import {
+  emptyCertificates,
+  restoreCertificates,
+  type CertificateStore,
+} from './certificate-store';
 import { app } from 'electron';
 import { restoreJsonCompareDefaults } from '../../shared/json-compare-state';
 import { join } from 'path';
@@ -20,7 +26,6 @@ import {
   Globals,
   CollectionsUIState,
   JsonViewerUIState,
-  JsonCompareUIState,
   NotepadState,
   MockServersState,
   RequestSettings,
@@ -63,9 +68,6 @@ const defaultJsonViewerUIState: JsonViewerUIState = {
   expandedNodesByRequest: {},
   requestAccessOrder: [],
 };
-
-/** Per-side JSON cap for json-compare persistence (~256 KB). */
-const JSON_COMPARE_MAX_SIDE_CHARS = 256 * 1024;
 
 const defaultNotepadState: NotepadState = {
   tabs: [],
@@ -146,7 +148,7 @@ function restrictPermissions(targetPath: string, mode: number): void {
 
 class StoreManager {
   private dbPath: string;
-  private data: AppState;
+  private data: AppState & { certificateStore?: CertificateStore };
   private writeQueue: NodeJS.Timeout | null = null;
   private backupTimer: NodeJS.Timeout | null = null;
   private restoreLockUntil = 0;
@@ -187,7 +189,20 @@ class StoreManager {
   }
 
   getState(): AppState {
-    return this.data;
+    if (!('certificateStore' in this.data)) return this.data;
+    const state = { ...this.data };
+    delete state.certificateStore;
+    return state;
+  }
+
+  // Certificate material is main-only. Never expose or replace it via generic store IPC.
+  getCertificateStore(): CertificateStore {
+    return this.data.certificateStore ?? emptyCertificates;
+  }
+
+  setCertificateStore(certificateStore: CertificateStore): void {
+    this.data = { ...this.data, certificateStore };
+    this.queueWrite();
   }
 
   setState(updates: Partial<AppState>): void {
@@ -198,6 +213,8 @@ class StoreManager {
     if (Date.now() < this.restoreLockUntil) return;
 
     const sanitizedUpdates = this.sanitizeUpdatesForPersistence(updates);
+    delete (sanitizedUpdates as { certificateStore?: unknown })
+      .certificateStore;
     this.data = { ...this.data, ...sanitizedUpdates };
     this.queueWrite();
   }
@@ -207,12 +224,22 @@ class StoreManager {
       clearTimeout(this.writeQueue);
     }
     this.writeQueue = setTimeout(async () => {
-      await this.writeToFile();
       this.writeQueue = null;
+      await this.writeToFile();
     }, 500);
   }
 
-  private async writeToFile(): Promise<void> {
+  // A final draft flush must not race an earlier debounced database write.
+  private writing: Promise<void> = Promise.resolve();
+  private writeToFile(requireSuccess = false): Promise<void> {
+    const operation = this.writing.then(() =>
+      this.writeSnapshot(requireSuccess)
+    );
+    this.writing = operation.catch(() => undefined);
+    return operation;
+  }
+
+  private async writeSnapshot(requireSuccess: boolean): Promise<void> {
     try {
       await writeFile(this.dbPath, JSON.stringify(this.data, null, 2), {
         encoding: 'utf-8',
@@ -222,6 +249,7 @@ class StoreManager {
       // databases that already existed with wider permissions.
       restrictPermissions(this.dbPath, SECRET_FILE_MODE);
     } catch (error) {
+      if (requireSuccess) throw error;
       console.error('Failed to write database file:', error);
     }
   }
@@ -231,37 +259,13 @@ class StoreManager {
   ): Partial<AppState> {
     const next: Partial<AppState> = { ...updates };
 
+    if (updates.loadTestHistory)
+      next.loadTestHistory = sanitizeLoadHistory(updates.loadTestHistory);
     if (updates.history) {
       next.history = sanitizeHistoryForPersistence(updates.history);
     }
 
-    if (updates.jsonCompareUIState) {
-      next.jsonCompareUIState = this.sanitizeJsonCompareState(
-        updates.jsonCompareUIState
-      );
-    }
-
     return next;
-  }
-
-  private sanitizeJsonCompareState(
-    state: JsonCompareUIState
-  ): JsonCompareUIState {
-    const left = state.leftJson || '';
-    const right = state.rightJson || '';
-    const leftTruncated = left.length > JSON_COMPARE_MAX_SIDE_CHARS;
-    const rightTruncated = right.length > JSON_COMPARE_MAX_SIDE_CHARS;
-    return {
-      ...state,
-      leftJson: leftTruncated
-        ? left.slice(0, JSON_COMPARE_MAX_SIDE_CHARS)
-        : left,
-      rightJson: rightTruncated
-        ? right.slice(0, JSON_COMPARE_MAX_SIDE_CHARS)
-        : right,
-      leftTruncated,
-      rightTruncated,
-    };
   }
 
   startAutoBackup(intervalMs = 24 * 60 * 60 * 1000): void {
@@ -365,7 +369,13 @@ class StoreManager {
   }
 
   private mergeLoadedData(loadedData: Partial<AppState>): AppState {
-    const sanitizedLoaded = this.sanitizeUpdatesForPersistence(loadedData);
+    const sanitizedLoaded: Partial<AppState> & {
+      certificateStore?: CertificateStore;
+    } = this.sanitizeUpdatesForPersistence(loadedData);
+    if ('certificateStore' in sanitizedLoaded)
+      sanitizedLoaded.certificateStore = restoreCertificates(
+        sanitizedLoaded.certificateStore ?? null
+      );
 
     return {
       ...defaultState,
@@ -589,12 +599,12 @@ class StoreManager {
     this.data.hasSeededDefaults = true;
   }
 
-  async flush(): Promise<void> {
+  async flush(requireSuccess = false): Promise<void> {
     if (this.writeQueue) {
       clearTimeout(this.writeQueue);
       this.writeQueue = null;
     }
-    await this.writeToFile();
+    await this.writeToFile(requireSuccess);
   }
 }
 

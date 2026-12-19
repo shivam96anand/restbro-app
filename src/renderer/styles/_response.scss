@@ -110,6 +110,51 @@
   font-weight: 500;
 }
 
+.response-certificate-banner {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 8px 12px 0;
+  padding: 6px 10px;
+  border: 1px solid rgba(var(--warning-color-rgb), 0.35);
+  border-radius: 6px;
+  background: var(--warning-bg);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.4;
+
+  .ui-icon {
+    color: var(--warning-color);
+  }
+
+  span {
+    flex: 1 1 190px;
+  }
+
+  &__action {
+    padding: 5px 10px;
+    border-radius: 5px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--hover-color);
+      border-color: var(--primary-color);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--primary-color);
+      outline-offset: 2px;
+    }
+  }
+}
+
 .status-success,
 .status-error,
 .status-warning {
@@ -358,8 +403,44 @@ code,
   }
 }
 
+// Scaling the dialog changes the measured line height on every frame,
+// shifting a virtualized editor by thousands of rows. Keep the overlay fade.
+.json-fullscreen-modal .modal-content:has(> .response-panel) {
+  animation: none;
+}
+
 .json-fullscreen-modal .modal-content > .response-panel {
   width: 100%;
   min-width: 0;
   background: var(--bg-primary);
+}
+
+.pretty-json-editor {
+  .cm-gutters,
+  .cm-foldPlaceholder {
+    background: var(--bg-primary);
+    color: var(--json-line-number);
+    border: none;
+  }
+
+  .cm-foldPlaceholder,
+  .cm-foldGutter span:hover,
+  .search-nav-btn[aria-pressed='true'] {
+    color: var(--primary-color);
+  }
+
+  .floating-search-bar {
+    max-width: calc(100% - 8px);
+    box-sizing: border-box;
+  }
+
+  .floating-search-content {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .floating-search-input {
+    flex: 1;
+    min-width: 90px;
+  }
 }

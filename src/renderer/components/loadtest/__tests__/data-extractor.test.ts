@@ -1,8 +1,10 @@
 /**
  * @vitest-environment jsdom
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { TargetAdHocDataExtractor } from '../TargetAdHocDataExtractor';
+import { TargetAdHocPrefill } from '../TargetAdHocPrefill';
+import { TargetAdHocTemplates } from '../TargetAdHocTemplates';
 
 function createContainer(html: string): HTMLElement {
   const container = document.createElement('div');
@@ -122,13 +124,13 @@ describe('TargetAdHocDataExtractor', () => {
   });
 
   describe('getKeyValuePairs', () => {
-    it('returns empty object when editor not found', () => {
+    it('returns empty list when editor not found', () => {
       const container = createContainer('<div></div>');
       const result = TargetAdHocDataExtractor.getKeyValuePairs(
         container,
         'nonexistent'
       );
-      expect(result).toEqual({});
+      expect(result).toEqual([]);
     });
 
     it('extracts enabled key-value pairs', () => {
@@ -145,7 +147,9 @@ describe('TargetAdHocDataExtractor', () => {
         container,
         'test-editor'
       );
-      expect(result).toEqual({ Authorization: 'Bearer token' });
+      expect(result).toEqual([
+        { enabled: true, key: 'Authorization', value: 'Bearer token' },
+      ]);
     });
 
     it('skips unchecked rows', () => {
@@ -162,10 +166,10 @@ describe('TargetAdHocDataExtractor', () => {
         container,
         'test-editor'
       );
-      expect(result).toEqual({});
+      expect(result).toEqual([]);
     });
 
-    it('skips rows with empty key or value', () => {
+    it('skips empty keys and keeps empty values', () => {
       const container = createContainer(`
         <div id="test-editor">
           <div class="kv-row">
@@ -184,7 +188,7 @@ describe('TargetAdHocDataExtractor', () => {
         container,
         'test-editor'
       );
-      expect(result).toEqual({});
+      expect(result).toEqual([{ enabled: true, key: 'some-key', value: '' }]);
     });
 
     it('extracts multiple pairs', () => {
@@ -206,11 +210,51 @@ describe('TargetAdHocDataExtractor', () => {
         container,
         'test-editor'
       );
-      expect(result).toEqual({ key1: 'val1', key2: 'val2' });
+      expect(result).toEqual([
+        { enabled: true, key: 'key1', value: 'val1' },
+        { enabled: true, key: 'key2', value: 'val2' },
+      ]);
     });
   });
 
   describe('getAuthConfig', () => {
+    it.each([
+      [{}, 'basic'],
+      [{ clientId: 'legacy' }, 'headers'],
+      [{ credentials: 'headers' }, 'headers'],
+      [{ credentials: 'basic' }, 'basic'],
+      [{ credentials: 'body' }, 'body'],
+    ])(
+      'restores OAuth client authentication %j before extraction',
+      (data, expected) => {
+        const container = createContainer(
+          TargetAdHocTemplates.getMainTemplate()
+        );
+        const config = container.querySelector('#target-auth-config')!;
+        TargetAdHocPrefill.prefillAuth(
+          container,
+          { type: 'oauth2', data },
+          () => {
+            config.innerHTML = TargetAdHocTemplates.getOAuth2AuthTemplate();
+          }
+        );
+        const field = config.querySelector<HTMLSelectElement>(
+          '#target-oauth-credentials'
+        )!;
+        expect(Array.from(field.options, (option) => option.text)).toEqual([
+          'Send as Basic Auth header',
+          'Send client credentials in body',
+        ]);
+        const read = (): string =>
+          TargetAdHocDataExtractor.getAuthConfig(container).data!.credentials;
+        expect(read()).toBe(expected);
+        field.selectedIndex = 1;
+        expect(read()).toBe('body');
+        field.selectedIndex = 0;
+        expect(read()).toBe(expected === 'headers' ? 'headers' : 'basic');
+      }
+    );
+
     it('returns none auth type', () => {
       const container = createContainer(`
         <select id="target-auth-type"><option value="none" selected>None</option></select>
@@ -227,8 +271,8 @@ describe('TargetAdHocDataExtractor', () => {
       `);
       const result = TargetAdHocDataExtractor.getAuthConfig(container);
       expect(result.type).toBe('basic');
-      expect(result.data.username).toBe('user');
-      expect(result.data.password).toBe('pass');
+      expect(result.data?.username).toBe('user');
+      expect(result.data?.password).toBe('pass');
     });
 
     it('extracts bearer auth config', () => {
@@ -238,7 +282,7 @@ describe('TargetAdHocDataExtractor', () => {
       `);
       const result = TargetAdHocDataExtractor.getAuthConfig(container);
       expect(result.type).toBe('bearer');
-      expect(result.data.token).toBe('my-token');
+      expect(result.data?.token).toBe('my-token');
     });
 
     it('extracts apikey auth config', () => {
@@ -250,9 +294,9 @@ describe('TargetAdHocDataExtractor', () => {
       `);
       const result = TargetAdHocDataExtractor.getAuthConfig(container);
       expect(result.type).toBe('apikey');
-      expect(result.data.key).toBe('X-API-Key');
-      expect(result.data.value).toBe('secret');
-      expect(result.data.location).toBe('header');
+      expect(result.data?.key).toBe('X-API-Key');
+      expect(result.data?.value).toBe('secret');
+      expect(result.data?.location).toBe('header');
     });
   });
 
@@ -299,7 +343,9 @@ describe('TargetAdHocDataExtractor', () => {
       expect(target.kind).toBe('adhoc');
       expect(target.method).toBe('POST');
       expect(target.url).toBe('https://api.example.com/data');
-      expect(target.headers).toEqual({ Accept: 'application/json' });
+      expect(target.headers).toEqual([
+        { enabled: true, key: 'Accept', value: 'application/json' },
+      ]);
       expect(target.auth).toEqual({ type: 'none' });
       expect(target.body?.type).toBe('json');
       expect(target.body?.content).toBe('{"test":true}');

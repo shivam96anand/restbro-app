@@ -6,6 +6,9 @@
  * tracking and file/OS integration.
  */
 import { NotepadState, NotepadTab } from '../../shared/types';
+import { NotepadClose } from './notepad/notepad-close';
+import { NotepadModels } from './notepad/notepad-models';
+import { isNotepadActive } from './notepad/notepad-utils';
 import { NotepadStore } from './notepad/notepad-store';
 import { buildNotepadLayout, NotepadElements } from './notepad/notepad-layout';
 import { PaneController, PaneHost } from './notepad/notepad-pane';
@@ -13,7 +16,6 @@ import {
   openFile,
   openFileByPath,
   saveActiveTab,
-  saveTab,
   saveTabById,
   FileOperationsContext,
 } from './notepad/notepad-file-ops';
@@ -26,7 +28,10 @@ import {
 import { DirtyModal } from './notepad/notepad-modal';
 import { SettingsMenu } from './notepad/notepad-settings';
 import { showNotepadToast } from './notepad/notepad-toast';
-import { canFormatLanguage, formatText } from './notepad/notepad-format';
+import {
+  canFormatLanguage,
+  formatInBackground,
+} from './notepad/notepad-format';
 import { extensionForLanguage } from './notepad/notepad-language';
 
 // Re-export for callers that imported this helper from the old module.
@@ -40,12 +45,36 @@ export class NotepadManager {
   private modal!: DirtyModal;
   private settingsMenu!: SettingsMenu;
   private keyHandler: KeyboardHandler | null = null;
-  private beforeQuitDispose: (() => void) | null = null;
+  private readonly models = new NotepadModels();
+  private close!: NotepadClose;
   private initialization?: Promise<void>;
   private pendingRatio: number | null = null;
 
   constructor(container?: HTMLElement | null) {
     this.container = container || document.createElement('div');
+    // Quit can arrive before the lazy workspace has ever been opened.
+    window.restbro.notepad.onBeforeQuit(async (id) => {
+      let allowed = !this.initialization;
+      try {
+        if (this.initialization) {
+          window.restbro.notepad.quitPending(id);
+          await this.initialization;
+          this.panes.forEach((p) =>
+            p.saveViewState(this.store.getPaneActiveTabId(p.paneId))
+          );
+          allowed = await this.close.request('quit');
+        }
+      } catch {
+        allowed = false;
+        showNotepadToast(
+          this.container,
+          'Unable to save the Notepad session. Quit canceled.',
+          'error'
+        );
+      } finally {
+        window.restbro.notepad.sendQuitDecision(id, allowed);
+      }
+    });
   }
 
   /** Lazy initialization — safe to call multiple times; only runs once. */
@@ -70,6 +99,7 @@ export class NotepadManager {
       this.store.setActiveTab(this.store.getState().tabs[0].id);
     }
 
+    this.applySettingsToEditors();
     this.renderState(this.store.getState());
     this.attachListeners();
     this.store.subscribe((updated) => this.renderState(updated));
@@ -84,7 +114,7 @@ export class NotepadManager {
       onSave: () => void saveActiveTab(this.getFileOpsContext()),
       onTogglePreview: () => this.togglePreview(),
       onToggleSplit: () => this.toggleSplit(),
-      onFormat: () => this.formatActiveTab(),
+      onFormat: () => void this.formatActiveTab(),
       onSettingsClick: (anchor) =>
         this.settingsMenu.toggle(anchor, this.store.getSettings()),
       onLanguageChange: (lang) => this.setActiveTabLanguage(lang),
@@ -103,8 +133,9 @@ export class NotepadManager {
       titleEl: this.elements.dirtyModalTitle,
       bodyEl: this.elements.dirtyModalBody,
     });
+    this.close = new NotepadClose(this.getFileOpsContext(), this.modal);
     this.settingsMenu = new SettingsMenu(this.elements.settingsHost, {
-      onChange: (updates) => {
+      onChange: (updates): void => {
         this.store.updateSettings(updates);
         this.applySettingsToEditors();
       },
@@ -117,22 +148,21 @@ export class NotepadManager {
     return {
       store: this.store,
       getSettings: () => this.store.getSettings(),
-      getToastHost: () => this.elements.root,
+      models: this.models,
       onFocusPane: (paneId) => this.focusPane(paneId),
       onActivateTab: (paneId, tabId) => this.activateTab(paneId, tabId),
-      onCloseTab: (tabId) => void this.requestCloseTab(tabId),
+      onCloseTab: (tabId) => void this.close.request('one', tabId),
       onRenameTab: (tabId) => this.renameTab(tabId),
       onNewTab: (paneId) => this.createNewTab(paneId),
       onContextMenu: (tabId, x, y, hasFile) =>
         this.showContextMenu(tabId, x, y, hasFile),
       onReorderInPane: (paneId, from, to) =>
         this.store.moveTabWithinPane(paneId, from, to),
-      onEditorActivity: (paneId) => {
+      onEditorActivity: (paneId): void => {
         if (this.store.getFocusedPaneId() === paneId) {
           this.doUpdateStatusBar(this.store.getActiveTab());
         }
       },
-      onDropFiles: (paneId, paths) => void this.handleDropFiles(paneId, paths),
     };
   }
 
@@ -151,6 +181,7 @@ export class NotepadManager {
     const focused = this.store.getFocusedPaneId();
     this.panes.forEach((p) => p.setFocused(p.paneId === focused));
     this.panes.forEach((p) => p.sync(state));
+    this.models.retain(state.tabs);
     this.updateGlobalChrome();
   }
 
@@ -196,10 +227,8 @@ export class NotepadManager {
   private getFileOpsContext(): FileOperationsContext {
     return {
       store: this.store,
-      getEditorValue: () => this.focusedPane().getEditorValue(),
-      getActiveTabId: () => this.store.getActiveTab()?.id,
+      applySavedText: (id, text) => this.models.replace(id, text),
       loadActiveTabIntoEditor: () => this.focusedPane().focus(),
-      getEditor: () => this.focusedPane().getEditor(),
       getToastHost: () => this.elements.root,
       // Flush every pane so a Save/switch/quit never writes a stale buffer,
       // regardless of which pane the target tab lives in.
@@ -257,7 +286,7 @@ export class NotepadManager {
     await this.ensureInitialized();
     const language = options.language ?? 'json';
     const title = options.title ?? `response.${extensionForLanguage(language)}`;
-    const formatted = formatText(
+    const formatted = await formatInBackground(
       text,
       language,
       this.store.getSettings().tabSize
@@ -286,12 +315,14 @@ export class NotepadManager {
   /** Open the OS file picker in the Notepad (application menu "Open File…"). */
   async openFileDialog(): Promise<void> {
     await this.ensureInitialized();
+    if (this.modal.isOpen) return;
     await openFile(this.getFileOpsContext());
   }
 
   /** Save the active Notepad tab (application menu Save / Save As). */
   async saveActive(saveAs = false): Promise<void> {
     await this.ensureInitialized();
+    if (this.modal.isOpen) return;
     if (saveAs) {
       const active = this.store.getActiveTab();
       if (active) await saveTabById(this.getFileOpsContext(), active.id, true);
@@ -304,7 +335,7 @@ export class NotepadManager {
   async closeActive(): Promise<void> {
     await this.ensureInitialized();
     const active = this.store.getActiveTab();
-    if (active) await this.requestCloseTab(active.id);
+    if (active) await this.close.request('one', active.id);
   }
 
   private async handleDropFiles(
@@ -330,8 +361,8 @@ export class NotepadManager {
     this.panes.forEach((p) => p.applySettings(s));
   }
 
-  private formatActiveTab(): void {
-    const result = this.focusedPane().formatDocument();
+  private async formatActiveTab(): Promise<void> {
+    const result = await this.focusedPane().formatDocument();
     if (result.ok) return;
     const language = this.store.getActiveTab()?.language;
     const label = language ? language.toUpperCase() : 'content';
@@ -401,41 +432,11 @@ export class NotepadManager {
     );
   }
 
-  private async requestCloseTab(tabId: string): Promise<void> {
+  private async renameTab(tabId: string): Promise<void> {
     const tab = this.store.getState().tabs.find((t) => t.id === tabId);
     if (!tab) return;
-    if (!tab.isDirty) {
-      this.performClose(tabId);
-      return;
-    }
-    const decision = await this.modal.prompt();
-    if (decision === 'cancel') return;
-    if (decision === 'save') {
-      const saved = await saveTab(this.getFileOpsContext(), tab, !tab.filePath);
-      if (!saved) return;
-    }
-    this.performClose(tabId);
-  }
-
-  private performClose(tabId: string): void {
-    this.store.closeTab(tabId);
-    if (this.store.getState().tabs.length === 0) this.store.createTab();
-  }
-
-  private async closeAllTabs(): Promise<void> {
-    const tabs = [...this.store.getState().tabs];
-    for (const tab of tabs) {
-      if (!this.store.getState().tabs.some((t) => t.id === tab.id)) continue;
-      await this.requestCloseTab(tab.id);
-    }
-    if (this.store.getState().tabs.length === 0) this.store.createTab();
-  }
-
-  private renameTab(tabId: string): void {
-    const tab = this.store.getState().tabs.find((t) => t.id === tabId);
-    if (!tab) return;
-    const next = prompt('Rename tab', tab.title);
-    if (next?.trim()) this.store.updateTab(tabId, { title: next.trim() });
+    const next = await this.modal.rename(tab.title);
+    if (next) this.store.updateTab(tabId, { title: next });
   }
 
   private revealTab(tabId: string): void {
@@ -463,7 +464,7 @@ export class NotepadManager {
       onNewTab: () => this.createNewTab(),
       onCloseActiveTab: () => {
         const active = this.store.getActiveTab();
-        if (active) void this.requestCloseTab(active.id);
+        if (active) void this.close.request('one', active.id);
       },
       onNextTab: () => this.switchTab(1),
       onPrevTab: () => this.switchTab(-1),
@@ -475,9 +476,35 @@ export class NotepadManager {
     });
     document.addEventListener('keydown', this.keyHandler);
 
+    // Monaco consumes Escape inside its editor. Give an open menu priority.
+    document.addEventListener(
+      'keydown',
+      (e) => {
+        if (e.key !== 'Escape' || !isNotepadActive() || this.modal.isOpen)
+          return;
+        if (!this.elements.contextMenu.classList.contains('hidden')) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.hideContextMenu();
+          this.focusedPane().focus();
+        } else if (this.settingsMenu.isOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.settingsMenu.close();
+          this.focusedPane().focus();
+        }
+      },
+      true
+    );
+
     // ESC closes the preview pane of the focused tab.
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
+      if (
+        e.key === 'Escape' &&
+        isNotepadActive() &&
+        !this.modal.isOpen &&
+        !e.defaultPrevented
+      ) {
         const active = this.store.getActiveTab();
         if (active?.previewMode) {
           e.preventDefault();
@@ -510,24 +537,20 @@ export class NotepadManager {
         onSave: (id) => void saveTabById(this.getFileOpsContext(), id),
         onSaveAs: (id) => void saveTabById(this.getFileOpsContext(), id, true),
         onMoveToOtherView: (id) => this.moveTabToOtherView(id),
-        onClose: (id) => void this.requestCloseTab(id),
-        onCloseOthers: (id) => this.store.closeOthers(id),
-        onCloseLeft: (id) => this.store.closeTabsToLeft(id),
-        onCloseRight: (id) => this.store.closeTabsToRight(id),
-        onCloseAll: () => void this.closeAllTabs(),
+        onClose: (id) => void this.close.request('one', id),
+        onCloseOthers: (id) => void this.close.request('others', id),
+        onCloseLeft: (id) => void this.close.request('left', id),
+        onCloseRight: (id) => void this.close.request('right', id),
+        onCloseAll: () => void this.close.request('all'),
         onReveal: (id) => this.revealTab(id),
         onCopyPath: (id) => void this.copyTabPath(id),
       });
     });
 
-    // App-wide before-quit IPC: flush notepad state and allow quit.
-    this.beforeQuitDispose = window.restbro.notepad.onBeforeQuit(
-      async (requestId) => {
-        this.panes.forEach((p) => p.flushPending());
-        await this.store.flushPersist();
-        window.restbro.notepad.sendQuitDecision(requestId, true);
-      }
-    );
+    window.restbro.notepad.onFileDrop((paneId, paths) => {
+      this.panes.forEach((p) => p.hideDropOverlay());
+      if (!this.modal.isOpen) void this.handleDropFiles(paneId, paths);
+    });
   }
 
   /** Make the split divider draggable; persists the ratio on release. */
@@ -576,8 +599,9 @@ export class NotepadManager {
     hasFile: boolean
   ): void {
     if (!this.store.getState().tabs.some((t) => t.id === tabId)) return;
-    this.elements.contextMenu.style.left = `${x}px`;
-    this.elements.contextMenu.style.top = `${y}px`;
+    this.settingsMenu.close();
+    this.elements.contextMenu.style.left = '0';
+    this.elements.contextMenu.style.top = '0';
     this.elements.contextMenu.dataset.tabId = tabId;
     this.elements.contextMenu.classList.remove('hidden');
     const toggle = (action: string, show: boolean): void => {
@@ -595,6 +619,10 @@ export class NotepadManager {
     const idx = inPane.findIndex((t) => t.id === tabId);
     toggle('closeLeft', idx > 0);
     toggle('closeRight', idx >= 0 && idx < inPane.length - 1);
+    const menu = this.elements.contextMenu;
+    const { width, height } = menu.getBoundingClientRect();
+    menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - width - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - height - 8))}px`;
   }
 
   private hideContextMenu(): void {

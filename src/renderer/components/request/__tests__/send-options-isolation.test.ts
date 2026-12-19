@@ -1,6 +1,9 @@
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SendOptionsManager } from '../send-options-manager';
+import {
+  SendOptionsManager,
+  SEND_WITHOUT_VERIFICATION_ONCE,
+} from '../send-options-manager';
 import { TabsManager } from '../../tabs-manager';
 
 describe('scheduled send isolation', () => {
@@ -21,7 +24,7 @@ describe('scheduled send isolation', () => {
       '<button id="send-options-btn"></button><button id="send-request"></button>';
     owner = 'A';
     manager = new SendOptionsManager({
-      getActiveTab: () => ({ request: { id: owner } }),
+      getActiveTab: () => ({ request: { id: owner, allowInsecureTls: true } }),
     } as unknown as TabsManager);
     manager.initialize();
     send = vi.fn();
@@ -31,6 +34,70 @@ describe('scheduled send isolation', () => {
   afterEach(() => {
     manager['cancelAction']?.();
     vi.useRealTimers();
+  });
+
+  function openDevelopmentItem(): HTMLButtonElement | null {
+    document.getElementById('send-options-btn')!.click();
+    return document.querySelector('.send-options-menu__action--warning');
+  }
+
+  it('offers one development send for the active request, separately from normal Send', () => {
+    const once = vi.fn();
+    document
+      .getElementById('send-request')!
+      .addEventListener(SEND_WITHOUT_VERIFICATION_ONCE, once);
+    const item = openDevelopmentItem()!;
+    expect(item.textContent).toContain('Send without TLS verification…');
+    expect(item.textContent).toContain(
+      'Development only · asks before sending'
+    );
+    item.click();
+    expect(document.querySelector('.send-options-menu')).toBeNull();
+    item.click();
+    expect(once).toHaveBeenCalledOnce();
+    expect(once.mock.calls[0][0].detail).toEqual({ requestId: 'A' });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('respects a disabled Send button and a request switch while the menu is open', () => {
+    const button = document.querySelector<HTMLButtonElement>('#send-request')!;
+    const once = vi.fn();
+    button.addEventListener(SEND_WITHOUT_VERIFICATION_ONCE, once);
+    const stale = openDevelopmentItem()!;
+    owner = 'B';
+    stale.click();
+    const item = openDevelopmentItem()!;
+    button.disabled = true;
+    item.click();
+    expect(openDevelopmentItem()!.disabled).toBe(true);
+    expect(once).not.toHaveBeenCalled();
+  });
+
+  it.each(['curl-tool-tab', 'curl-section'])(
+    'hides the development send in %s',
+    (id) => {
+      const active = document.createElement('div');
+      active.id = id;
+      active.className = 'active';
+      document.body.append(active);
+      expect(openDevelopmentItem()).toBeNull();
+    }
+  );
+
+  it('keeps a saved TLS override out of the load-test handoff', () => {
+    const prefill = vi.fn();
+    document.addEventListener('loadtest-prefill-request', prefill, {
+      once: true,
+    });
+    document.getElementById('send-options-btn')!.click();
+    const actions = document.querySelectorAll<HTMLButtonElement>(
+      '.send-options-menu__action'
+    );
+    Array.from(actions)
+      .find((action) => action.textContent?.includes('Load test'))!
+      .click();
+    expect(prefill.mock.calls[0][0].detail.request).toEqual({ id: owner });
+    expect(send).not.toHaveBeenCalled();
   });
 
   it.each(['delay', 'repeat', 'count'])(

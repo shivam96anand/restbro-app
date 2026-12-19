@@ -19,6 +19,69 @@ function editorFor(startLineNumber: number, endLineNumber: number) {
 }
 
 describe('initial body highlighting', () => {
+  it('keeps folding without requesting a second full-document outline for a large response', () => {
+    const layout = vi.fn();
+    const disconnect = vi.fn();
+    const observe = vi.fn();
+    let onResize!: ResizeObserverCallback;
+    let dispose!: () => void;
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          onResize = callback;
+        }
+        observe = observe;
+        disconnect = disconnect;
+      }
+    );
+    const host = { isConnected: true };
+    const resize = (width: number, height: number): void =>
+      onResize(
+        [{ contentRect: { width, height } } as ResizeObserverEntry],
+        {} as ResizeObserver
+      );
+    vi.mocked(monaco.editor.create).mockReturnValue({
+      layout,
+      onDidDispose: (callback: () => void) => {
+        dispose = callback;
+      },
+      updateOptions: vi.fn(),
+      getContribution: vi.fn(),
+    } as never);
+    try {
+      createBodyMonacoEditor(host as HTMLElement, {
+        language: 'json',
+        value: '[\n' + '  1,\n'.repeat(300_000) + '  2\n]',
+        readOnly: true,
+        folding: true,
+        automaticLayout: true,
+        wordWrap: 'on',
+      });
+      expect(monaco.editor.create).toHaveBeenLastCalledWith(
+        host,
+        expect.objectContaining({
+          stickyScroll: { enabled: false },
+          folding: true,
+          wordWrap: 'on',
+          automaticLayout: false,
+        })
+      );
+      expect(observe).toHaveBeenCalledWith(host);
+      resize(0, 0);
+      host.isConnected = false;
+      resize(600, 400);
+      expect(layout).not.toHaveBeenCalled();
+      host.isConnected = true;
+      resize(800, 450);
+      expect(layout).toHaveBeenCalledWith({ width: 800, height: 450 });
+      dispose();
+      expect(disconnect).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(['json', 'xml'])(
     'shows Unicode verbatim and silences edit attempts in a read-only %s response',
     (language) => {

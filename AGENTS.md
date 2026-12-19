@@ -6,7 +6,7 @@
 
 - **Restbro** is a free, open-source desktop API testing tool — a privacy-respecting alternative to Postman/Insomnia.
 - Public site: <https://restbro.com>. Releases: GitHub Releases.
-- **Stack:** Electron 26 + TypeScript 5 + Webpack 5 + vanilla TS renderer (with isolated React/MUI islands for a few features such as JSON Compare). Monaco editor, CodeMirror 6, jsondiffpatch.
+- **Stack:** Electron 45 + TypeScript 5 + Webpack 5 + vanilla TS renderer (with isolated React/MUI islands for a few features such as JSON Compare). Monaco editor, CodeMirror 6, and a JSON comparison worker.
 - **Process model:** classic Electron three-tier — `main` (Node.js, trusted) ↔ `preload` (contextBridge) ↔ `renderer` (sandboxed browser). See [docs/architecture.md](docs/architecture.md).
 - **Persistence:** single JSON file at `app.getPath('userData')/database.json` managed by `StoreManager` (debounced writes, `flush()` on quit). No SQLite, no localStorage.
 
@@ -58,6 +58,10 @@ src/
 │       ├── window-manager.ts       # BrowserWindow + security flags
 │       ├── request-builder.ts      # assemble req, resolve {{vars}}, headers
 │       ├── request-manager.ts      # request lifecycle + cancellation
+│       ├── request-transport.ts    # shared HTTP, redirects, timeouts
+│       ├── request-proxy.ts        # system and manual proxy routing
+│       ├── certificate-ipc.ts      # private file selection and trust settings
+│       ├── https-agent-cache.ts    # verified TLS contexts and identity pools
 │       ├── request-error-formatter.ts
 │       ├── variables.ts            # request > env > folder > global precedence
 │       ├── oauth.ts                # auth code + PKCE, client creds, device code
@@ -144,8 +148,10 @@ Tests live in `__tests__/` folders next to the code (`src/main/modules/__tests__
 - Lifecycle (`start` / `stop`) is owned by main; renderer only commands.
 
 ### Load testing (`loadtest-engine.ts`)
-- Token-bucket RPM scheduling. Report p50/p95/p99 and status distribution.
-- Cancellation must terminate in-flight workers cleanly.
+- Pin the edited request and selected environment at Start. Allow one active run and keep it cancellable through OAuth, dispatch and the last response.
+- Keep token-bucket RPM scheduling and the 32-request concurrency ceiling. Distinguish send-window duration, actual elapsed time and unsent requests.
+- Use HTTP responses for throughput, percentiles and status distribution. Track client failures and cancellations separately.
+- Use redacted report metadata for progress, history and exports. Keep samples in memory for five minutes and allow PDF export from retained summaries.
 
 ## 8. UI / UX conventions
 
@@ -166,7 +172,7 @@ Tests live in `__tests__/` folders next to the code (`src/main/modules/__tests__
 - Framework: **vitest**. Default environment is `node`; DOM tests opt in per file with a `/** @vitest-environment jsdom */` docblock.
 - Add tests for pure logic whenever feasible (variable resolution, importers, formatters, code generators, mock-server route matcher).
 - Electron is mocked at `src/__mocks__/electron.ts`. Don't import Electron directly in tests.
-- CI (`.github/workflows/ci.yml`) runs `npm ci → lint → build → test -- run` on macOS / Node 20.
+- CI (`.github/workflows/ci.yml`) runs `npm ci → lint → build → test -- run` on macOS / Node 24.
 
 ## 11. Dependencies
 

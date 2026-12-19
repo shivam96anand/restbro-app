@@ -8,16 +8,16 @@ import {
 import { readFileSync } from 'fs';
 import { readFile, writeFile } from 'fs/promises';
 import { IPC_CHANNELS } from '../../shared/ipc';
+import { registerCertificateHandlers } from './certificate-ipc';
 import { storeManager } from './store-manager';
 import { buildFolderVars } from './variables';
 import { approvedPaths, FILE_ACCESS_DENIED_MESSAGE } from './approved-paths';
 import { requestManager } from './request-manager';
-import { loadTestEngine } from './loadtest-engine';
-import { loadTestExporter } from './loadtest-export';
+import { registerLoadTestHandlers } from './loadtest-ipc';
 import { oauthManager } from './oauth';
 import { aiEngine } from './ai-engine';
 import { mockServerManager } from './mock-server-manager';
-import { executeCurl, cancelCurl } from './curl-executor';
+import { executeOwnedCurl, cancelOwnedCurl } from './curl/owner';
 import { updateManager } from './update-manager';
 import { notepadIpc } from './notepad-ipc';
 import { runSpeedTest, cancelSpeedTest } from './network-speed';
@@ -26,8 +26,6 @@ import {
   ApiRequest,
   AppState,
   VariableContext,
-  LoadTestConfig,
-  LoadTestSummary,
   OAuthConfig,
   OAuthOperationOptions,
   CollectionsUIState,
@@ -54,6 +52,7 @@ import {
 
 class IpcManager {
   initialize(): void {
+    registerCertificateHandlers();
     ipcMain.handle(IPC_CHANNELS.STORE_GET, (): AppState => {
       return storeManager.getState();
     });
@@ -211,62 +210,7 @@ class IpcManager {
       storeManager.setState({ collections: updatedCollections });
     });
 
-    // Load Testing IPC handlers
-    ipcMain.handle(
-      IPC_CHANNELS.LOADTEST_START,
-      async (_, config: LoadTestConfig) => {
-        try {
-          return await loadTestEngine.startLoadTest(config);
-        } catch (error) {
-          throw new Error(
-            error instanceof Error ? error.message : 'Failed to start load test'
-          );
-        }
-      }
-    );
-
-    ipcMain.handle(
-      IPC_CHANNELS.LOADTEST_CANCEL,
-      async (_, { runId }: { runId: string }) => {
-        return await loadTestEngine.cancelLoadTest(runId);
-      }
-    );
-
-    ipcMain.handle(
-      IPC_CHANNELS.LOADTEST_EXPORT_CSV,
-      async (_, { runId }: { runId: string }) => {
-        return await loadTestExporter.exportCsv(runId);
-      }
-    );
-
-    ipcMain.handle(
-      IPC_CHANNELS.LOADTEST_EXPORT_PDF,
-      async (
-        _,
-        { runId, summary }: { runId: string; summary: LoadTestSummary }
-      ) => {
-        return await loadTestExporter.exportPdf(runId, summary);
-      }
-    );
-
-    // Set up load test event forwarding
-    loadTestEngine.on('progress', (progress) => {
-      // Forward progress events to renderer
-      const { BrowserWindow } = require('electron');
-      const windows = BrowserWindow.getAllWindows();
-      windows.forEach((window: any) => {
-        window.webContents.send(IPC_CHANNELS.LOADTEST_PROGRESS, progress);
-      });
-    });
-
-    loadTestEngine.on('summary', (summary) => {
-      // Forward summary events to renderer
-      const { BrowserWindow } = require('electron');
-      const windows = BrowserWindow.getAllWindows();
-      windows.forEach((window: any) => {
-        window.webContents.send(IPC_CHANNELS.LOADTEST_SUMMARY, summary);
-      });
-    });
+    registerLoadTestHandlers();
 
     // OAuth IPC handlers
     ipcMain.handle(
@@ -925,14 +869,17 @@ class IpcManager {
     // ─── cURL handlers ────────────────────────────────────────────────
     ipcMain.handle(
       IPC_CHANNELS.CURL_EXECUTE,
-      async (_, request: CurlExecuteRequest) => {
-        return await executeCurl(request);
+      async ({ sender }, request: CurlExecuteRequest) => {
+        return await executeOwnedCurl(sender, request);
       }
     );
 
-    ipcMain.handle(IPC_CHANNELS.CURL_CANCEL, (_, requestId: string) => {
-      return cancelCurl(requestId);
-    });
+    ipcMain.handle(
+      IPC_CHANNELS.CURL_CANCEL,
+      ({ sender }, requestId: string) => {
+        return cancelOwnedCurl(sender, requestId);
+      }
+    );
 
     // ─── Auto-updater handler ─────────────────────────────────────────
     ipcMain.handle(IPC_CHANNELS.UPDATE_INSTALL, () => {

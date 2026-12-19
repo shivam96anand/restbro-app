@@ -30,6 +30,11 @@ src/shared/*.js
 src/shared/*.js.map
 src/shared/*.d.ts
 !src/shared/variable-context.d.ts
+!src/shared/certificates.d.ts
+!src/shared/loadtest.d.ts
+!src/shared/http.d.ts
+!src/shared/curl.d.ts
+!src/shared/notepad.d.ts
 
 # nyc test coverage
 .nyc_output

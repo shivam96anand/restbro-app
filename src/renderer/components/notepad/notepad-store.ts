@@ -48,19 +48,24 @@ const normalizeTab = (tab: NotepadTab): NotepadTab => ({
   ...tab,
   createdAt: Number(tab.createdAt) || Date.now(),
   updatedAt: Number(tab.updatedAt) || Date.now(),
-  isDirty: Boolean(tab.isDirty),
+  isDirty: Boolean(tab.isDirty || (!tab.filePath && tab.content)),
+  previewMode: tab.language === 'json' ? false : tab.previewMode,
   content: tab.content ?? '',
   // Clamp to a valid pane id (0 or 1); older state has no paneId.
   paneId: tab.paneId === 1 ? 1 : 0,
   // Backfill savedContent for tabs persisted before this field existed: if the
   // tab was marked dirty, treat saved as empty so it stays dirty; otherwise
   // assume saved matches current content.
-  savedContent: tab.savedContent ?? (tab.isDirty ? '' : (tab.content ?? '')),
+  savedContent: tab.filePath
+    ? (tab.savedContent ?? (tab.isDirty ? '' : (tab.content ?? '')))
+    : '',
 });
 
 export class NotepadStore {
   private state: NotepadState = {
     ...DEFAULT_STATE,
+    tabs: [],
+    paneActiveTabIds: [undefined, undefined],
     settings: { ...DEFAULT_SETTINGS },
   };
   private subscribers: Array<(state: NotepadState) => void> = [];
@@ -89,6 +94,7 @@ export class NotepadStore {
     } else {
       this.state = {
         ...DEFAULT_STATE,
+        tabs: [],
         settings: { ...DEFAULT_SETTINGS },
       };
     }
@@ -177,7 +183,15 @@ export class NotepadStore {
 
   createTab(
     initial?: Partial<
-      Pick<NotepadTab, 'title' | 'content' | 'filePath' | 'language'>
+      Pick<
+        NotepadTab,
+        | 'title'
+        | 'content'
+        | 'filePath'
+        | 'language'
+        | 'encoding'
+        | 'diskRevision'
+      >
     >,
     paneId?: number
   ): NotepadTab {
@@ -197,23 +211,42 @@ export class NotepadStore {
   /** Create a tab object and append it, without touching focus/selection. */
   private makeTab(
     initial:
-      | Partial<Pick<NotepadTab, 'title' | 'content' | 'filePath' | 'language'>>
+      | Partial<
+          Pick<
+            NotepadTab,
+            | 'title'
+            | 'content'
+            | 'filePath'
+            | 'language'
+            | 'encoding'
+            | 'diskRevision'
+          >
+        >
       | undefined,
     paneId: number
   ): NotepadTab {
     const now = Date.now();
     const content = initial?.content ?? '';
+    let title = initial?.title;
+    if (!title) {
+      do {
+        const index = this.state.untitledCounter++;
+        title = index === 1 ? 'Untitled' : `Untitled ${index}`;
+      } while (this.state.tabs.some((tab) => tab.title === title));
+    }
     const tab: NotepadTab = {
       id: generateId(),
-      title: initial?.title || 'Untitled',
+      title,
+      encoding: initial?.encoding,
+      diskRevision: initial?.diskRevision,
       content,
       // For freshly opened files, savedContent matches disk content → not dirty.
       // For new empty tabs, savedContent === '' so typing flips dirty correctly.
-      savedContent: content,
+      savedContent: initial?.filePath ? content : '',
       filePath: initial?.filePath,
       language: initial?.language,
       paneId: paneId === 1 ? 1 : 0,
-      isDirty: false,
+      isDirty: !initial?.filePath && !!content,
       createdAt: now,
       updatedAt: now,
     };
@@ -271,6 +304,16 @@ export class NotepadStore {
       this.reconcile(true);
       this.touch();
       return;
+    }
+    // Moving the active document should expose its neighbour. Picking the
+    // first tab here breaks side-by-side comparisons in long sessions.
+    if (this.getPaneActiveTabId(source) === tabId) {
+      const siblings = this.getTabsForPane(source);
+      const index = siblings.findIndex((t) => t.id === tabId);
+      this.setPaneActive(
+        source,
+        (siblings[index - 1] ?? siblings[index + 1])?.id
+      );
     }
     tab.paneId = p;
     tab.updatedAt = Date.now();
@@ -358,6 +401,7 @@ export class NotepadStore {
       updatedAt: Date.now(),
     };
 
+    if (updated.language === 'json') updated.previewMode = false;
     this.state.tabs[idx] = updated;
     this.touch();
   }
@@ -379,16 +423,26 @@ export class NotepadStore {
    * Persist the tab's current content as the "saved" snapshot. Updates
    * filePath/title if the tab was just saved-as.
    */
-  markSaved(tabId: string, filePath?: string): void {
+  markSaved(
+    tabId: string,
+    filePath?: string,
+    written?: string,
+    meta: Partial<
+      Pick<NotepadTab, 'encoding' | 'diskRevision' | 'language'>
+    > = {}
+  ): void {
     const tab = this.state.tabs.find((t) => t.id === tabId);
     if (!tab) return;
-
-    const title = filePath ? this.getFileName(filePath) : tab.title;
+    const snapshot = written ?? tab.content;
     this.updateTab(tabId, {
-      isDirty: false,
-      savedContent: tab.content,
+      ...meta,
+      isDirty: tab.content !== snapshot,
+      savedContent: snapshot,
       filePath: filePath || tab.filePath,
-      title,
+      title:
+        filePath && filePath !== tab.filePath
+          ? this.getFileName(filePath)
+          : tab.title,
     });
   }
 
@@ -420,6 +474,17 @@ export class NotepadStore {
     this.reconcile(true);
     this.touch();
     return removed;
+  }
+
+  closeSelected(ids: ReadonlySet<string>): void {
+    if (!ids.size) return;
+    if (ids.size === 1) this.closeTab([...ids][0]);
+    else {
+      this.state.tabs = this.state.tabs.filter((tab) => !ids.has(tab.id));
+      this.reconcile(true);
+      this.touch();
+    }
+    if (!this.state.tabs.length) this.createTab();
   }
 
   closeAll(): void {
@@ -537,8 +602,8 @@ export class NotepadStore {
       clearTimeout(this.persistTimer);
     }
     this.persistTimer = window.setTimeout(async () => {
-      await window.restbro.store.set({ notepad: this.state });
       this.persistTimer = null;
+      await window.restbro.store.set({ notepad: this.state });
     }, this.persistDebounceMs());
   }
 

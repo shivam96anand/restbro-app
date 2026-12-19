@@ -34,12 +34,13 @@ export class HistoryManager {
       const request = customEvent.detail.request;
 
       if (response && request) {
-        // Check if this request/response is already in history to avoid duplicates
+        // The capture is still the same after a long inspection. Adding it
+        // again would copy the entire history through IPC on tab close.
         const exists = this.history.some(
           (item) =>
             item.request.id === request.id &&
-            item.response.status === response.status &&
-            Math.abs(new Date(item.timestamp).getTime() - Date.now()) < 60000 // Within last minute
+            item.response.timestamp === response.timestamp &&
+            item.response.status === response.status
         );
 
         if (!exists) {

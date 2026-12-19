@@ -1,3 +1,4 @@
+import { formatResponseJson } from '../response-viewer/response-text';
 /**
  * Pure JSON transform helpers used by the Notepad JSON actions and the
  * "open JSON in Notepad" flow (which replaced the standalone JSON Viewer).
@@ -26,7 +27,10 @@ function errorMessage(e: unknown): string {
  */
 export function formatJson(text: string, indent = 2): JsonTransformResult {
   try {
-    return { text: JSON.stringify(JSON.parse(text), null, indent), ok: true };
+    const output = formatResponseJson(text, true, true, indent);
+    return output === null
+      ? { text, ok: false, error: 'Invalid JSON' }
+      : { text: output, ok: true };
   } catch (e) {
     return { text, ok: false, error: errorMessage(e) };
   }
@@ -35,7 +39,10 @@ export function formatJson(text: string, indent = 2): JsonTransformResult {
 /** Collapse JSON to a single line with no insignificant whitespace. */
 export function minifyJson(text: string): JsonTransformResult {
   try {
-    return { text: JSON.stringify(JSON.parse(text)), ok: true };
+    const output = formatResponseJson(text, false, true);
+    return output === null
+      ? { text, ok: false, error: 'Invalid JSON' }
+      : { text: output, ok: true };
   } catch (e) {
     return { text, ok: false, error: errorMessage(e) };
   }

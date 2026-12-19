@@ -1,17 +1,13 @@
 import { TargetAdHocEditor } from './TargetAdHocEditor';
-import { ApiRequest, Collection, Environment } from '../../../shared/types';
+import {
+  ApiRequest,
+  Collection,
+  Environment,
+  LoadTestConfig,
+  LoadTestTargetAdHoc,
+} from '../../../shared/types';
 import { buildFolderVars } from '../request/variable-detection';
 import { iconHtml } from '../../utils/icons';
-
-interface LoadTestConfig {
-  rpm: number;
-  durationSec: number;
-  target: any;
-  environmentId?: string;
-  followRedirects?: boolean;
-  insecureTLS?: boolean;
-  requestTimeoutMs?: number;
-}
 
 export class LoadTestForm {
   private container: HTMLElement | null = null;
@@ -19,6 +15,7 @@ export class LoadTestForm {
   private collections: Collection[] = [];
   private environments: Environment[] = [];
   private globals: { variables: Record<string, string> } = { variables: {} };
+  private suspended = false;
   private selectedEnvironmentId: string | undefined;
   private expandedFolders = new Set<string>();
   private selectedRequestId: string | null = null;
@@ -32,7 +29,7 @@ export class LoadTestForm {
 
   async loadCollections(): Promise<void> {
     try {
-      const state = await window.restbro.store.get();
+      const state = await window.restbro.loadtest.context();
       this.collections = state.collections || [];
       this.environments = state.environments || [];
       this.globals = state.globals || { variables: {} };
@@ -63,7 +60,8 @@ export class LoadTestForm {
       this.selectedCollectionId || undefined,
       this.collections
     );
-    this.targetEditor.setVariableContext(env, this.globals, folderVars);
+    if (!this.suspended)
+      this.targetEditor.setVariableContext(env, this.globals, folderVars);
   }
 
   private renderEnvironmentOptions(): void {
@@ -88,6 +86,14 @@ export class LoadTestForm {
       select.appendChild(option);
     });
 
+    if (
+      this.selectedEnvironmentId &&
+      !this.environments.some((env) => env.id === this.selectedEnvironmentId)
+    ) {
+      select.add(
+        new Option('Environment unavailable', this.selectedEnvironmentId)
+      );
+    }
     select.value = this.selectedEnvironmentId ?? '';
   }
 
@@ -154,14 +160,12 @@ export class LoadTestForm {
       const toggle = document.createElement('span');
       toggle.className = 'loadtest-folder-toggle';
       toggle.dataset.folderId = collection.id;
-      toggle.innerHTML = iconHtml(
-        isExpanded ? 'chevron-down' : 'chevron-right'
-      );
+      toggle.textContent = isExpanded ? '▾' : '▸';
       content.appendChild(toggle);
 
       const icon = document.createElement('span');
       icon.className = 'loadtest-collection-icon';
-      icon.innerHTML = iconHtml(isExpanded ? 'folder-open' : 'folder-closed');
+      icon.innerHTML = iconHtml('folder');
       content.appendChild(icon);
     } else if (depth > 0) {
       const spacer = document.createElement('span');
@@ -224,7 +228,7 @@ export class LoadTestForm {
                 </div>
 
                 <div class="form-field">
-                  <label for="duration-input">Duration</label>
+                  <label for="duration-value">Duration</label>
                   <div class="duration-input-group">
                     <input type="number" id="duration-value" min="1" value="5" class="form-input duration-value">
                     <select id="duration-unit" class="form-input duration-unit">
@@ -262,7 +266,6 @@ export class LoadTestForm {
                   </label>
                 </div>
 
-                <div id="collection-selector" class="target-option" style="display: none;">
                   <div class="form-field loadtest-env-field">
                     <label for="loadtest-environment">Environment</label>
                     <select id="loadtest-environment" class="form-input">
@@ -270,6 +273,7 @@ export class LoadTestForm {
                     </select>
                     <small class="form-help">Resolves {{variables}} and OAuth credentials for the selected request.</small>
                   </div>
+                <div id="collection-selector" class="target-option" style="display: none;">
                   <div class="loadtest-collection-picker">
                     <div class="loadtest-collection-header">
                       <div class="loadtest-collection-title">Select a request</div>
@@ -316,7 +320,7 @@ export class LoadTestForm {
       this.handleStart();
     });
 
-    // Environment selector (used when running a saved request from collections)
+    // One explicit environment for both target modes.
     const environmentSelect = this.container.querySelector(
       '#loadtest-environment'
     );
@@ -361,13 +365,9 @@ export class LoadTestForm {
       this.toggleCollectionPicker();
     });
 
-    // Form validation on input
-    const inputs = this.container.querySelectorAll('input, select');
-    inputs.forEach((input) => {
-      input.addEventListener('input', () => {
-        this.clearValidationErrors();
-      });
-    });
+    this.container.addEventListener('input', () =>
+      this.clearValidationErrors()
+    );
   }
 
   private toggleTargetSelector(type: string): void {
@@ -398,11 +398,15 @@ export class LoadTestForm {
 
   private selectRequestFromCollections(
     requestId: string,
-    collectionId: string
+    collectionId: string,
+    override?: ApiRequest
   ): void {
-    const collection = this.collections.find((col) => col.id === collectionId);
+    const collection =
+      this.collections.find((col) => col.id === collectionId) ??
+      this.findRequestCollectionById(requestId);
     if (!collection || !collection.request) return;
 
+    const request = override ?? collection.request;
     this.selectedRequestId = requestId;
     this.selectedCollectionId = collection.parentId || collection.id;
 
@@ -414,17 +418,13 @@ export class LoadTestForm {
       const hintEl = this.container.querySelector('.loadtest-collection-hint');
       if (titleEl && hintEl) {
         titleEl.textContent = collection.name;
-        hintEl.textContent = `${collection.request.method} ${collection.request.url}`;
+        hintEl.textContent = 'Edits below apply to this run only.';
       }
     }
 
-    // Prefill the target editor (for preview only, won't be used when building config)
-    const target = this.requestToTarget(
-      collection.request,
-      this.selectedCollectionId
-    );
+    const target = this.requestToTarget(request, this.selectedCollectionId);
     this.updateEditorVariableContext();
-    this.targetEditor.prefillTarget(target);
+    this.replaceTarget(target);
     this.setCollectionPickerCollapsed(true);
     this.renderCollectionTree();
   }
@@ -469,15 +469,21 @@ export class LoadTestForm {
       if (radio) radio.checked = true;
       this.toggleTargetSelector('collection');
       this.setCollectionPickerCollapsed(false);
-      this.selectRequestFromCollections(request.id, savedCollection.id);
+      this.selectRequestFromCollections(
+        request.id,
+        savedCollection.id,
+        request
+      );
     } else {
       const radio = this.container.querySelector(
         'input[value="adhoc"]'
       ) as HTMLInputElement | null;
       if (radio) radio.checked = true;
       this.toggleTargetSelector('adhoc');
-      this.targetEditor.prefillTarget(
-        this.requestToTarget(request, collectionId)
+      this.selectedRequestId = null;
+      this.selectedCollectionId = collectionId ?? request.collectionId ?? null;
+      this.replaceTarget(
+        this.requestToTarget(request, this.selectedCollectionId ?? undefined)
       );
     }
 
@@ -492,50 +498,65 @@ export class LoadTestForm {
     rpmInput?.select();
   }
 
-  private requestToTarget(request: ApiRequest, collectionId?: string): any {
-    const toRecord = (
-      pairs?: ApiRequest['params'] | ApiRequest['headers']
-    ): Record<string, string> => {
-      if (!pairs) return {};
-      if (Array.isArray(pairs)) {
-        return pairs.reduce<Record<string, string>>((acc, pair) => {
-          if (pair.enabled && pair.key.trim() && pair.value.trim()) {
-            acc[pair.key.trim()] = pair.value.trim();
-          }
-          return acc;
-        }, {});
-      }
-      return Object.entries(pairs).reduce<Record<string, string>>(
-        (acc, [key, value]) => {
-          if (key.trim() && value.trim()) {
-            acc[key.trim()] = value.trim();
-          }
-          return acc;
-        },
-        {}
-      );
-    };
+  private replaceTarget(target: LoadTestTargetAdHoc): void {
+    this.setBusy(true);
+    this.clearValidationErrors();
+    try {
+      this.targetEditor.prefillTarget(target);
+      this.setBusy(false);
+    } catch {
+      this.renderTargetEditor();
+      this.showValidationErrors([
+        'Unable to import this request. Choose another target before starting.',
+      ]);
+    }
+  }
 
-    const auth = request.auth
-      ? {
-          type: request.auth.type === 'api-key' ? 'apikey' : request.auth.type,
-          data: { ...request.auth.config },
-        }
-      : { type: 'none' };
+  setBusy(busy: boolean): void {
+    const start =
+      this.container?.querySelector<HTMLButtonElement>('#start-test-btn');
+    if (start) start.disabled = busy;
+  }
 
+  private requestToTarget(
+    request: ApiRequest,
+    collectionId?: string
+  ): LoadTestTargetAdHoc {
+    const {
+      method,
+      url,
+      params,
+      headers,
+      auth,
+      body,
+      variables,
+      soap,
+      soapCerts,
+      allowBodyOnBodylessMethod,
+    } = request;
     return {
       kind: 'adhoc',
-      method: request.method,
-      url: request.url,
-      params: toRecord(request.params),
-      headers: toRecord(request.headers),
-      auth,
-      body: request.body ? { ...request.body } : { type: 'none', content: '' },
+      method,
+      url,
+      params,
+      headers,
+      body,
+      variables,
+      soap,
+      soapCerts,
+      allowBodyOnBodylessMethod,
       collectionId,
+      auth: auth
+        ? {
+            type: auth.type === 'api-key' ? 'apikey' : auth.type,
+            data: { ...auth.config },
+          }
+        : { type: 'none' },
     };
   }
 
   private handleStart(): void {
+    this.clearValidationErrors();
     const config = this.buildConfig();
     const errors = this.validateConfig(config);
 
@@ -568,51 +589,37 @@ export class LoadTestForm {
       '#timeout-input'
     ) as HTMLInputElement;
 
-    const rpm = parseInt(rpmInput.value);
-    const duration = parseInt(durationValue.value);
-    const durationSec =
-      durationUnit.value === 'minutes' ? duration * 60 : duration;
-
-    let target: any;
-    let environmentId: string | undefined;
-    if (targetType.value === 'collection' && this.selectedRequestId) {
-      // Use proper collection target that will be resolved from saved request
-      target = {
-        kind: 'collection',
-        requestId: this.selectedRequestId,
-      };
-      // Variables/OAuth for a saved request resolve against the chosen
-      // environment (empty string means "No Environment").
-      environmentId = this.selectedEnvironmentId ?? '';
-    } else {
-      // Use ad-hoc target from the editor
-      target = this.targetEditor.getTarget();
-    }
-
+    const rpm = rpmInput.valueAsNumber;
+    const duration = durationValue.valueAsNumber;
+    const durationSec = Number.isInteger(duration)
+      ? duration * (durationUnit.value === 'minutes' ? 60 : 1)
+      : NaN;
+    const snapshot = this.targetEditor.getTarget();
     return {
       rpm,
       durationSec,
-      target,
-      environmentId,
-      followRedirects: true,
-      insecureTLS: false,
-      requestTimeoutMs: parseInt(timeout.value),
+      environmentId: this.selectedEnvironmentId ?? '',
+      requestTimeoutMs: timeout.valueAsNumber,
+      target:
+        targetType.value === 'collection' && this.selectedRequestId
+          ? { kind: 'collection', requestId: this.selectedRequestId, snapshot }
+          : snapshot,
     };
   }
 
   private validateConfig(config: LoadTestConfig): string[] {
     const errors: string[] = [];
 
-    if (!config.rpm || config.rpm < 1 || config.rpm > 10000) {
-      errors.push('RPM must be between 1 and 10,000');
+    if (!Number.isInteger(config.rpm) || config.rpm < 1 || config.rpm > 10000) {
+      errors.push('RPM must be a whole number between 1 and 10,000');
     }
 
     if (
-      !config.durationSec ||
+      !Number.isInteger(config.durationSec) ||
       config.durationSec < 1 ||
       config.durationSec > 86400
     ) {
-      errors.push('Duration must be between 1 second and 24 hours');
+      errors.push('Enter a whole duration between 1 second and 24 hours');
     }
 
     // A run sends floor(rpm * durationSec / 60) requests. Catch configs that
@@ -638,33 +645,34 @@ export class LoadTestForm {
       }
     }
 
-    if (config.target.kind === 'adhoc') {
-      const adhocErrors = this.targetEditor.validate();
-      errors.push(...adhocErrors);
-    }
+    errors.push(...this.targetEditor.validate());
 
     if (
       !config.requestTimeoutMs ||
+      !Number.isInteger(config.requestTimeoutMs) ||
       config.requestTimeoutMs < 1000 ||
       config.requestTimeoutMs > 300000
     ) {
-      errors.push('Request timeout must be between 1 and 300 seconds');
+      errors.push('Timeout must be 1,000 to 300,000 whole milliseconds');
     }
 
     return errors;
   }
 
-  private showValidationErrors(errors: string[]): void {
+  showValidationErrors(errors: string[]): void {
     if (!this.container) return;
 
     const errorContainer = this.container.querySelector(
       '#validation-errors'
     ) as HTMLElement;
-    errorContainer.innerHTML = `
-      <div class="error-list">
-        ${errors.map((error) => `<div class="error-item">• ${error}</div>`).join('')}
-      </div>
-    `;
+    errorContainer.replaceChildren(
+      ...errors.map((message) => {
+        const item = document.createElement('div');
+        item.className = 'error-item';
+        item.textContent = message;
+        return item;
+      })
+    );
     errorContainer.style.display = 'block';
   }
 
@@ -675,71 +683,26 @@ export class LoadTestForm {
       '#validation-errors'
     ) as HTMLElement;
     errorContainer.style.display = 'none';
+    errorContainer.replaceChildren();
   }
 
-  prefillConfig(config: LoadTestConfig): void {
-    if (!this.container) return;
-
-    const rpmInput = this.container.querySelector(
-      '#rpm-input'
-    ) as HTMLInputElement;
-    const durationValue = this.container.querySelector(
-      '#duration-value'
-    ) as HTMLInputElement;
-    const durationUnit = this.container.querySelector(
-      '#duration-unit'
-    ) as HTMLSelectElement;
-    const timeout = this.container.querySelector(
-      '#timeout-input'
-    ) as HTMLInputElement;
-
-    rpmInput.value = config.rpm.toString();
-
-    if (config.durationSec >= 60 && config.durationSec % 60 === 0) {
-      durationValue.value = (config.durationSec / 60).toString();
-      durationUnit.value = 'minutes';
-    } else {
-      durationValue.value = config.durationSec.toString();
-      durationUnit.value = 'seconds';
-    }
-
-    timeout.value = (config.requestTimeoutMs || 30000).toString();
-
-    if (config.target.kind === 'collection') {
-      const collectionRadio = this.container.querySelector(
-        'input[value="collection"]'
-      ) as HTMLInputElement;
-      collectionRadio.checked = true;
-      this.toggleTargetSelector('collection');
-
-      // Restore the selected environment
-      if (config.environmentId !== undefined) {
-        this.selectedEnvironmentId = config.environmentId;
-        this.renderEnvironmentOptions();
-      }
-
-      // Restore the selected request
-      const requestId = config.target.requestId;
-      if (requestId) {
-        const collection = this.findRequestCollectionById(requestId);
-        if (collection) {
-          this.selectRequestFromCollections(requestId, collection.id);
-        }
-      }
-    } else {
-      const adhocRadio = this.container.querySelector(
-        'input[value="adhoc"]'
-      ) as HTMLInputElement;
-      adhocRadio.checked = true;
-      this.toggleTargetSelector('adhoc');
-      this.targetEditor.prefillTarget(config.target);
-    }
-
+  suspend(): void {
+    this.suspended = true;
+    this.targetEditor.suspend();
+  }
+  resume(): void {
+    this.suspended = false;
     this.updateEditorVariableContext();
+    this.targetEditor.resume();
+  }
+  destroy(): void {
+    this.targetEditor.destroy();
   }
 
-  private findRequestCollectionById(requestId: string): any {
-    const findInCollections = (collections: any[]): any => {
+  private findRequestCollectionById(requestId: string): Collection | null {
+    const findInCollections = (
+      collections: Collection[]
+    ): Collection | null => {
       for (const col of collections) {
         if (col.request?.id === requestId) {
           return col;

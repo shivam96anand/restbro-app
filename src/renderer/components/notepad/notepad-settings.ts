@@ -23,6 +23,10 @@ export class SettingsMenu {
     container.appendChild(this.menu);
   }
 
+  get isOpen(): boolean {
+    return !this.menu.classList.contains('hidden');
+  }
+
   toggle(anchor: HTMLElement, settings: NotepadSettings): void {
     if (this.menu.classList.contains('hidden')) {
       this.open(anchor, settings);
@@ -36,13 +40,15 @@ export class SettingsMenu {
     const rect = anchor.getBoundingClientRect();
     // Position below the anchor, right-aligned to it.
     this.menu.style.top = `${rect.bottom + 6}px`;
-    this.menu.style.right = `${window.innerWidth - rect.right}px`;
+    this.menu.style.right = `${Math.max(8, window.innerWidth - rect.right)}px`;
+    this.menu.style.maxHeight = `${Math.max(120, window.innerHeight - rect.bottom - 16)}px`;
     this.menu.classList.remove('hidden');
 
     // Defer outside-click attachment by a tick so the opening click doesn't
     // immediately dismiss us.
     setTimeout(() => {
-      this.outsideClickHandler = (e: MouseEvent) => {
+      if (!this.isOpen || this.outsideClickHandler) return;
+      this.outsideClickHandler = (e: MouseEvent): void => {
         if (!this.menu.contains(e.target as Node)) this.close();
       };
       document.addEventListener('click', this.outsideClickHandler);
@@ -91,6 +97,13 @@ export class SettingsMenu {
           <span>Format document <small>(JSON / supported)</small></span>
           <input type="checkbox" data-key="formatOnSave"
             ${settings.formatOnSave ? 'checked' : ''}>
+        </label>
+      </div>
+      <div class="notepad-settings-section">
+        <div class="notepad-settings-title">On Exit</div>
+        <label class="notepad-settings-row">
+          <span>Ask before quitting with unsaved notes</span>
+          <input type="checkbox" data-key="promptOnExit" ${settings.promptOnExit ? 'checked' : ''}>
         </label>
       </div>
     `;

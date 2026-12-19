@@ -9,8 +9,8 @@ interface FakeStore {
 
 describe('persist (JSON Compare state)', () => {
   let fakeStore: FakeStore;
-  let getMock: ReturnType<typeof vi.fn>;
-  let setMock: ReturnType<typeof vi.fn>;
+  let getMock: ReturnType<typeof vi.fn<[], Promise<FakeStore>>>;
+  let setMock: ReturnType<typeof vi.fn<[FakeStore], Promise<void>>>;
 
   beforeEach(() => {
     fakeStore = {};

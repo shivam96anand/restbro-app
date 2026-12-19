@@ -21,47 +21,43 @@ function countBefore(
   return lo;
 }
 
-export class RawTextLayout {
-  readonly source: string;
-  readonly doc: Text;
-  readonly hasLongLines: boolean;
-  private breaks: number[] = [];
-  private crlf: number[] = [];
+// Return the input array unchanged if the chunk needs no synthetic rows.
+export function wrapLongLines(
+  lines: string[],
+  offset: number,
+  breaks: number[]
+): string[] {
+  if (!lines.some((line) => line.length > LONG_LINE)) return lines;
+  const rows: string[] = [];
 
-  constructor(
-    readonly raw: string,
-    wrap: boolean
-  ) {
-    this.source = raw.replace(/\r\n?/g, (eol, offset: number) => {
-      if (eol.length === 2) this.crlf.push(offset - this.crlf.length);
-      return '\n';
-    });
-    const lines = this.source.split('\n');
-    this.hasLongLines = lines.some((line) => line.length > LONG_LINE);
-    if (!wrap || !this.hasLongLines) {
-      this.doc = Text.of(lines);
-      return;
-    }
-    const rows: string[] = [];
-    let offset = 0;
-    for (const line of lines) {
-      let start = 0;
-      if (line.length > LONG_LINE) {
-        while (line.length - start > ROW_LENGTH) {
-          let end = start + ROW_LENGTH;
-          // Keep both halves of a surrogate pair on the same display row.
-          const code = line.charCodeAt(end);
-          if (code >= 0xdc00 && code <= 0xdfff) end++;
-          rows.push(line.slice(start, end));
-          this.breaks.push(offset + end);
-          start = end;
-        }
+  for (const line of lines) {
+    let start = 0;
+    if (line.length > LONG_LINE) {
+      while (line.length - start > ROW_LENGTH) {
+        let end = start + ROW_LENGTH;
+        // Keep both halves of a surrogate pair on the same display row.
+        const code = line.charCodeAt(end);
+        if (code >= 0xdc00 && code <= 0xdfff) end++;
+        rows.push(line.slice(start, end));
+        breaks.push(offset + end);
+        start = end;
       }
-      rows.push(line.slice(start));
-      offset += line.length + 1;
     }
-    this.doc = Text.of(rows);
+    rows.push(line.slice(start));
+    offset += line.length + 1;
   }
+  return rows;
+}
+
+export class TextLayout {
+  constructor(
+    readonly source: string,
+    readonly doc: Text,
+    readonly hasLongLines: boolean,
+    private readonly breaks: number[] = [],
+    readonly raw = source,
+    private readonly crlf: number[] = []
+  ) {}
 
   toSource(displayOffset: number): number {
     return displayOffset - countBefore(this.breaks, displayOffset, true);
@@ -80,5 +76,22 @@ export class RawTextLayout {
       a + countBefore(this.crlf, a),
       b + countBefore(this.crlf, b)
     );
+  }
+}
+
+export class RawTextLayout extends TextLayout {
+  constructor(raw: string, wrap: boolean) {
+    const crlf: number[] = [];
+    const source = raw.replace(/\r\n?/g, (eol, offset: number) => {
+      if (eol.length === 2) crlf.push(offset - crlf.length);
+      return '\n';
+    });
+    const lines = source.split('\n');
+    const breaks: number[] = [];
+    const rows = wrap ? wrapLongLines(lines, 0, breaks) : lines;
+    const hasLongLines = wrap
+      ? rows !== lines
+      : lines.some((line) => line.length > LONG_LINE);
+    super(source, Text.of(rows), hasLongLines, breaks, raw, crlf);
   }
 }

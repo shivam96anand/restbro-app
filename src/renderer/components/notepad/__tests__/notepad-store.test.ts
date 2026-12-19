@@ -15,8 +15,6 @@ describe('NotepadStore', () => {
         set: vi.fn().mockResolvedValue(undefined),
       },
     };
-    // Reset modules to get a fresh DEFAULT_STATE.tabs array each time
-    vi.resetModules();
     const mod = await import('../notepad-store');
     store = new mod.NotepadStore();
   });
@@ -25,6 +23,14 @@ describe('NotepadStore', () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     delete (window as any).restbro;
+  });
+
+  it('does not leak note selection between stores', async () => {
+    const { NotepadStore } = await import('../notepad-store');
+    const other = new NotepadStore();
+    store.createTab();
+    expect(other.getPaneActiveTabId(0)).toBeUndefined();
+    expect(other.getState().tabs).toHaveLength(0);
   });
 
   it('closes onto the right neighbour, then the left neighbour at the end', () => {
@@ -39,6 +45,36 @@ describe('NotepadStore', () => {
     expect(store.getActiveTab()?.id).toBe(b.id);
     store.closeTab(a.id);
     expect(store.getActiveTab()?.id).toBe(b.id);
+  });
+
+  it('keeps unique draft titles and correct saved state across restoration', async () => {
+    const first = store.createTab();
+    const second = store.createTab();
+    expect(first.title).not.toEqual(second.title);
+    const draft = store.createTab({ content: 'unsaved' });
+    expect(draft).toMatchObject({ isDirty: true, savedContent: '' });
+    const data = structuredClone(store.getState());
+    data.tabs[2].isDirty = false;
+    data.tabs[2].savedContent = 'unsaved';
+    await store.hydrate({ notepad: data });
+    expect(store.getActiveTab()).toMatchObject({
+      isDirty: true,
+      savedContent: '',
+    });
+  });
+
+  it('exposes the neighbouring note on split and closes unsupported previews', () => {
+    store.createTab();
+    const a = store.createTab({ language: 'markdown' });
+    store.updateTab(a.id, { previewMode: true });
+    store.updateTab(a.id, { language: 'json' });
+    const b = store.createTab();
+    store.enableSplit();
+    expect(store.getActiveTab(0)).toMatchObject({
+      id: a.id,
+      previewMode: false,
+    });
+    expect(store.getActiveTab(1)?.id).toEqual(b.id);
   });
 
   it('persists an explicit language selection through hydration', async () => {
@@ -175,7 +211,7 @@ describe('NotepadStore', () => {
     });
 
     it('does not mark dirty when markDirty is false', () => {
-      const tab = store.createTab({ content: 'old' });
+      const tab = store.createTab({ content: 'old', filePath: '/tmp/old.txt' });
       store.updateContent(tab.id, 'new', false);
       const updated = store.getState().tabs.find((t) => t.id === tab.id);
       expect(updated?.isDirty).toBe(false);

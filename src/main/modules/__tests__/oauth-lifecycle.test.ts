@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('electron', async () => import('../../../__mocks__/electron'));
-vi.mock('../oauth-client-credentials-http', async () => ({
-  fetchClientCredentials: (await import('electron')).net.fetch,
+vi.mock('../oauth-transport', async () => ({
+  postOAuthForm: (await import('electron')).net.fetch,
 }));
 import { BrowserWindow, net } from 'electron';
 import { OAuthManager } from '../oauth';

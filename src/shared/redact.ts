@@ -10,6 +10,7 @@
 
 const SENSITIVE_PATTERNS = [
   /authorization/i,
+  /(?:^|[-_])(?:auth|signature|sig|key)$/i,
   /cookie/i,
   /set-cookie/i,
   /api[-_]?key/i,

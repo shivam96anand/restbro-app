@@ -208,9 +208,16 @@ describe('request equivalence with terminal curl', () => {
     });
   });
   it('honors retry arguments', async () => {
-    expect(
-      await run(['--retry', '1', '--retry-delay', '1', `${base}/retry`])
-    ).toMatchObject({ status: 200, exitCode: 0 });
+    const result = await run([
+      '--retry',
+      '1',
+      '--retry-delay',
+      '1',
+      `${base}/retry`,
+    ]);
+    expect(result).toMatchObject({ status: 200, exitCode: 0 });
+    expect(JSON.parse(result.body)).toMatchObject({ path: '/retry' });
+    expect(result.size).toBe(Buffer.byteLength(result.body));
     expect(retries).toBe(2);
   });
 });

@@ -98,7 +98,7 @@ export async function loadCompareState(): Promise<JsonCompareUIState> {
   }
 }
 
-/** Persist state through the main-process store (debounced + size-capped in main). */
+/** Persist state through the main-process store (debounced). */
 export async function saveCompareState(
   state: JsonCompareUIState
 ): Promise<void> {

@@ -12,9 +12,26 @@ export function createBodyMonacoEditor(
 ): monaco.editor.IStandaloneCodeEditor {
   const length = options.value.length;
   const keepGrammar = length >= 300_000 && length <= 20 * 1024 * 1024;
+  const largeJson = options.language === 'json' && length >= 128 * 1024;
+  const observeVisibleSize =
+    largeJson && options.readOnly && options.automaticLayout;
   const editor = monaco.editor.create(container, {
     ...options,
     ...(keepGrammar && { largeFileOptimizations: false }),
+    // Sticky scroll requests a full symbol tree on every fold/unfold. Even
+    // cancelled requests deliver that tree to the renderer after tab close.
+    ...(largeJson && { stickyScroll: { enabled: false } }),
+    ...(largeJson &&
+      options.readOnly && {
+        automaticLayout: false,
+        links: false,
+        colorDecorators: false,
+        minimap: {
+          ...options.minimap,
+          showMarkSectionHeaders: false,
+          showRegionSectionHeaders: false,
+        },
+      }),
     ...(options.readOnly && {
       unicodeHighlight: {
         ambiguousCharacters: false,
@@ -23,6 +40,17 @@ export function createBodyMonacoEditor(
       },
     }),
   });
+  if (observeVisibleSize) {
+    // A suspended Pretty view is detached. Monaco treats its 0px width as
+    // 5px and rewraps every line twice, once on detach and again on restore.
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      if (width && height && container.isConnected)
+        editor.layout({ width, height });
+    });
+    observer.observe(container);
+    editor.onDidDispose(() => observer.disconnect());
+  }
   if (keepGrammar) editor.updateOptions({ largeFileOptimizations: true });
   if (options.readOnly) {
     // An empty readOnlyMessage still opens a widget. Unsubscribe the

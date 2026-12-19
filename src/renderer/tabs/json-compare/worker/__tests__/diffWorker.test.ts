@@ -16,23 +16,6 @@ const { postMessageSpy } = vi.hoisted(() => {
   return { postMessageSpy };
 });
 
-vi.mock('jsondiffpatch', () => ({
-  create: () => ({
-    diff: (left: unknown, right: unknown) =>
-      JSON.stringify(left) === JSON.stringify(right) ? undefined : { _t: 'a' },
-  }),
-  DiffPatcher: class {},
-}));
-
-vi.mock('../../utils/diffMap', () => ({
-  buildDiffRows: (delta: unknown) =>
-    delta
-      ? [{ path: '/test', type: 'changed', leftValue: 'a', rightValue: 'b' }]
-      : [],
-  filterDiffRowsByIgnorePaths: (rows: unknown[]) => rows,
-  computeDecorations: () => ({ leftDecorations: [], rightDecorations: [] }),
-}));
-
 import '../../worker/diffWorker';
 
 function send(data: Record<string, unknown>): void {

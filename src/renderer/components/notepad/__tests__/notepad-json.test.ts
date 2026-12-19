@@ -8,6 +8,12 @@ describe('formatJson', () => {
     expect(result.text).toBe('{\n  "a": 1,\n  "b": [\n    2,\n    3\n  ]\n}');
   });
 
+  it('only changes whitespace around JSON tokens', () => {
+    const raw = String.raw`{"id":9007199254740993,"key":"one","key":"two","num":6.40e-20,"negative":-0,"escaped":"\u0061"}`;
+    expect(minifyJson(formatJson(raw).text).text).toEqual(raw);
+    expect(formatJson('wrapper ' + raw).ok).toBe(false);
+  });
+
   it('honours a custom indent', () => {
     const result = formatJson('{"a":1}', 4);
     expect(result.ok).toBe(true);

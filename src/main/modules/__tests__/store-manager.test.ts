@@ -365,6 +365,13 @@ describe('store-manager.ts', () => {
       expect(restored.openTabs[0].soapResponse).toEqual(response);
     });
 
+    it('reports a failed final draft flush and permits retry', async () => {
+      vi.mocked(writeFile).mockRejectedValueOnce(new Error('Disk full'));
+      await expect(storeManager.flush(true)).rejects.toThrow('Disk full');
+      vi.mocked(writeFile).mockResolvedValueOnce(undefined);
+      await expect(storeManager.flush(true)).resolves.toBeUndefined();
+    });
+
     it('writes immediately without waiting for debounce', async () => {
       vi.mocked(existsSync).mockReturnValue(false);
       vi.mocked(writeFile).mockResolvedValue(undefined);
@@ -381,6 +388,38 @@ describe('store-manager.ts', () => {
   });
 
   describe('migrations / backward-compat', () => {
+    it('keeps complete JSON Compare drafts and preserves warnings from older saves', async () => {
+      vi.mocked(existsSync).mockReturnValue(true);
+      vi.mocked(readFile).mockResolvedValue(
+        JSON.stringify({
+          jsonCompareUIState: { leftJson: '{"old":', leftTruncated: true },
+        })
+      );
+      await storeManager.initialize();
+      const loaded = storeManager.getState().jsonCompareUIState!;
+      expect(loaded.leftTruncated).toBe(true);
+      const leftJson = JSON.stringify({ text: 'x'.repeat(350_000) });
+      const rightJson = JSON.stringify({ text: 'x'.repeat(350_000) + ' end' });
+      storeManager.setState({
+        jsonCompareUIState: {
+          ...loaded,
+          leftJson,
+          rightJson,
+          leftTruncated: false,
+        },
+      });
+      await storeManager.flush();
+      vi.mocked(readFile).mockResolvedValue(
+        vi.mocked(writeFile).mock.calls.at(-1)![1] as string
+      );
+      await storeManager.initialize();
+      expect(storeManager.getState().jsonCompareUIState).toMatchObject({
+        leftJson,
+        rightJson,
+        leftTruncated: false,
+      });
+    });
+
     it('enables unordered arrays once on upgrade and keeps later preferences on restart', async () => {
       vi.mocked(existsSync).mockReturnValue(true);
       vi.mocked(readFile).mockResolvedValue(

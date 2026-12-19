@@ -44,13 +44,13 @@ function tagName(tag: string): string {
 }
 
 /** Split the source into tags and text runs. Returns null on malformed input. */
-function tokenize(src: string): Token[] | null {
+function tokenize(src: string, strict: boolean): Token[] | null {
   const tokens: Token[] = [];
   let i = 0;
 
   const pushText = (raw: string): void => {
-    const text = raw.trim();
-    if (text) tokens.push({ kind: 'text', text, name: '' });
+    const text = raw;
+    if (text.trim()) tokens.push({ kind: 'text', text, name: '' });
   };
 
   while (i < src.length) {
@@ -94,7 +94,7 @@ function tokenize(src: string): Token[] | null {
       tag.startsWith('<?') ||
       tag.startsWith('<!') ||
       tag.endsWith('/>') ||
-      VOID_ELEMENTS.has(name)
+      (!strict && VOID_ELEMENTS.has(name))
     ) {
       tokens.push({ kind: 'leaf', text: tag, name: '' });
       continue;
@@ -102,12 +102,12 @@ function tokenize(src: string): Token[] | null {
     tokens.push({ kind: 'open', text: tag, name });
 
     // Raw-text elements: swallow the body (and its closing tag) as one leaf.
-    if (RAW_TEXT_ELEMENTS.has(name)) {
+    if (!strict && RAW_TEXT_ELEMENTS.has(name)) {
       const closeIdx = src.toLowerCase().indexOf(`</${name}`, i);
       if (closeIdx === -1) return null;
       const closeEnd = findTagEnd(src, closeIdx);
       if (closeEnd === -1) return null;
-      const body = src.slice(i, closeIdx).trim();
+      const body = src.slice(i, closeIdx);
       if (body) tokens.push({ kind: 'text', text: body, name: '' });
       tokens.push({
         kind: 'close',
@@ -141,15 +141,40 @@ function findTagEnd(src: string, start: number): number {
  * Pretty-print an XML (or HTML) document with the given indent width.
  * Elements holding a single text run stay on one line (`<id>42</id>`).
  */
-export function formatXml(text: string, indent = 2): JsonTransformResult {
+export function formatXml(
+  text: string,
+  indent = 2,
+  strict = false
+): JsonTransformResult {
   const src = text.trim();
   if (!src.startsWith('<')) {
     return { text, ok: false, error: 'Not an XML document' };
   }
 
-  const tokens = tokenize(src);
+  if (strict && typeof DOMParser !== 'undefined') {
+    const doc = new DOMParser().parseFromString(src, 'application/xml');
+    if (doc.querySelector('parsererror'))
+      return { text, ok: false, error: 'Invalid XML' };
+  }
+  // Whitespace around CDATA becomes text. A DTD can also define
+  // whitespace-sensitive content that a lexical formatter cannot infer.
+  if (strict && /<!\[CDATA\[|<!DOCTYPE/.test(src)) return { text, ok: true };
+  const tokens = tokenize(src, strict);
   if (!tokens) return { text, ok: false, error: 'Unterminated tag' };
 
+  // Indenting mixed text changes the document. Preserve the original
+  // verbatim for mixed content, multiline literals and whitespace-only text.
+  const preserve =
+    /xml:space\s*=\s*["']preserve["']|<[\w:.-]+(?:\s[^<>]*)?>\s+<\//.test(
+      src
+    ) ||
+    tokens.some(
+      (token, i) =>
+        token.kind === 'text' &&
+        (token.text.includes('\n') ||
+          tokens[i - 1]?.kind !== 'open' ||
+          tokens[i + 1]?.kind !== 'close')
+    );
   const lines: string[] = [];
   const open: string[] = [];
   const pad = (): string => ' '.repeat(indent * open.length);
@@ -187,5 +212,8 @@ export function formatXml(text: string, indent = 2): JsonTransformResult {
   if (open.length) {
     return { text, ok: false, error: `Unclosed <${open[open.length - 1]}>` };
   }
-  return { text: lines.join('\n'), ok: true };
+  return {
+    text: preserve ? text : lines.join(text.includes('\r\n') ? '\r\n' : '\n'),
+    ok: true,
+  };
 }

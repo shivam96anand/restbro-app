@@ -31,7 +31,7 @@ describe('formatOAuthError', () => {
     );
     expect(result.title).toBe('Client authentication failed');
     expect(result.detail).toBe('HTTP 401 · access_denied');
-    expect(result.hint).toContain('Basic Auth header (Postman)');
+    expect(result.hint).toContain('Basic Auth header or request body');
   });
 
   it('strips a leading "Error: " prefix added by callers', () => {
@@ -110,6 +110,40 @@ describe('formatOAuthError', () => {
     );
     expect(error.title).toBe('Client certificate requested through the proxy');
   });
+
+  it.each([
+    'ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED',
+    'ERR_SSL_SSLV3_ALERT_BAD_CERTIFICATE',
+    'net::ERR_SSL_CLIENT_AUTH_CERT_NEEDED',
+    'Client certificate is missing',
+    'tlsv13 alert certificate required',
+  ])(
+    'distinguishes a client certificate error from server trust for %s',
+    (message) => {
+      const error = formatOAuthError(message);
+      expect(error.title).toBe('Client certificate required or rejected');
+      expect(error.hint).toContain('Settings → Security & Certificates');
+      expect(error.hint).toContain('host and port');
+    }
+  );
+
+  it('retains a structured OAuth error that mentions a certificate', () => {
+    const error = formatOAuthError(
+      'Token request failed: 401 Unauthorized - {"error":"invalid_client","error_description":"Client certificate does not match."}'
+    );
+    expect(error.title).toBe('Client authentication failed');
+    expect(error.detail).toBe('HTTP 401 · Client certificate does not match.');
+  });
+
+  it.each(['net::ERR_CERT_AUTHORITY_INVALID', 'SELF_SIGNED_CERT_IN_CHAIN'])(
+    'points users to trusted certificates for %s',
+    (code) => {
+      const error = formatOAuthError(code);
+      expect(error.title).toBe('TLS certificate could not be verified');
+      expect(error.hint).toContain('Settings → Security & Certificates');
+      expect(error.hint).not.toMatch(/disable|bypass/i);
+    }
+  );
 
   it('reports user cancellation without a hint', () => {
     const result = formatOAuthError('OAuth token request cancelled by user');

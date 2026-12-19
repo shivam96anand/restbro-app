@@ -239,6 +239,32 @@ describe('HistoryManager', () => {
   });
 
   describe('initialize', () => {
+    it('does not duplicate an old response on close or lose a distinct response with the same status', () => {
+      hm.initialize();
+      const onClose = vi
+        .mocked(document.addEventListener)
+        .mock.calls.find(
+          ([type]) => type === 'tab-closed-with-response'
+        )![1] as EventListener;
+      const request = makeRequest();
+      const response = makeResponse({ timestamp: 10 });
+      hm.setHistory([
+        { id: 'saved', request, response, timestamp: new Date(10) },
+      ]);
+      const close = (capture: ApiResponse): void =>
+        onClose(
+          new CustomEvent('tab-closed-with-response', {
+            detail: { request, response: capture },
+          })
+        );
+      close({ ...response });
+      expect(hm.getHistory()).toHaveLength(1);
+      expect(dispatched).toHaveLength(0);
+      close(makeResponse({ timestamp: 20 }));
+      close(makeResponse({ timestamp: 30 }));
+      expect(hm.getHistory()).toHaveLength(3);
+    });
+
     it('sets up event listeners', () => {
       hm.initialize();
       expect(document.addEventListener).toHaveBeenCalledWith(

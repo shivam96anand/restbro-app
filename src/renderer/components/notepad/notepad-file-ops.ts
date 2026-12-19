@@ -7,58 +7,43 @@
  * - All errors surface to the user as toasts (not console-only) and the tab's
  *   dirty flag is preserved on failure.
  */
-import type * as monaco from 'monaco-editor';
 import { NotepadSettings, NotepadTab } from '../../../shared/types';
 import { NotepadStore } from './notepad-store';
-import {
-  ensureFinalNewline,
-  formatDocument,
-  trimTrailingWhitespace,
-} from './notepad-editor';
+import { ensureFinalNewline, trimTrailingWhitespace } from './notepad-editor';
 import {
   defaultFileName,
   detectLanguageFromContent,
   detectLanguageFromPath,
   looksLikeOpenApi,
 } from './notepad-language';
-import { formatJson } from './notepad-json';
+import { formatInBackground } from './notepad-format';
+import type { NotepadFileInfo } from '../../../shared/notepad';
 import { showNotepadToast } from './notepad-toast';
 import { getFileName } from './notepad-utils';
 
 export interface FileOperationsContext {
   store: NotepadStore;
-  /** Returns the live editor value for the active tab, if any. */
-  getEditorValue: () => string | undefined;
-  getActiveTabId: () => string | undefined;
   loadActiveTabIntoEditor: () => void;
-  /** Returns the actual Monaco editor instance for format-on-save. */
-  getEditor: () => monaco.editor.IStandaloneCodeEditor | null;
   /** Container under which to show toasts. */
   getToastHost: () => HTMLElement;
   /** Flush any in-flight content debounce so the store has the latest text. */
   flushPendingContent: () => void;
-}
-
-/**
- * JSON files are pretty-printed on open (the JSON Viewer replacement). Very
- * large files skip auto-formatting to avoid a costly parse/stringify on open.
- */
-const JSON_FORMAT_ON_OPEN_MAX = 2_000_000;
-
-function contentForOpen(content: string, language: string | undefined): string {
-  if (language !== 'json' || content.length > JSON_FORMAT_ON_OPEN_MAX) {
-    return content;
-  }
-  const result = formatJson(content);
-  return result.ok ? result.text : content;
+  applySavedText: (id: string, text: string) => void;
 }
 
 /** Create a tab for a freshly read file, picking the best language for it. */
 function openInNewTab(
   ctx: FileOperationsContext,
   filePath: string,
-  content: string
+  content: string,
+  meta: NotepadFileInfo
 ): void {
+  const existing = ctx.store.getTabByFilePath(filePath);
+  if (existing) {
+    ctx.store.setActiveTab(existing.id);
+    ctx.loadActiveTabIntoEditor();
+    return;
+  }
   // Unknown/absent extension (README, api-response.foo, …): sniff the body so
   // JSON/XML/YAML still get highlighted.
   let language =
@@ -73,7 +58,9 @@ function openInNewTab(
   }
   ctx.store.createTab({
     title: getFileName(filePath),
-    content: contentForOpen(content, language),
+    content,
+    encoding: meta.encoding,
+    diskRevision: meta.diskRevision,
     filePath,
     language,
   });
@@ -94,14 +81,7 @@ export async function openFile(ctx: FileOperationsContext): Promise<void> {
   }
   if (!result.filePath || result.content === undefined) return;
 
-  const existing = ctx.store.getTabByFilePath(result.filePath);
-  if (existing) {
-    ctx.store.setActiveTab(existing.id);
-    ctx.loadActiveTabIntoEditor();
-    return;
-  }
-
-  openInNewTab(ctx, result.filePath, result.content);
+  openInNewTab(ctx, result.filePath, result.content, result);
 }
 
 /**
@@ -124,7 +104,7 @@ export async function openFileByPath(
     return;
   }
   if (!result?.filePath || result.content === undefined) return;
-  openInNewTab(ctx, result.filePath, result.content);
+  openInNewTab(ctx, result.filePath, result.content, result);
 }
 
 export async function saveActiveTab(
@@ -146,102 +126,109 @@ export async function saveTabById(
   return saveTab(ctx, tab, forceSaveAs);
 }
 
-/**
- * Save a tab to disk. Applies on-save transformations (format, trim, final
- * newline), prompts for a path if needed, and shows toasts on success/failure.
- */
-export async function saveTab(
+const writes = new Map<string, Promise<boolean>>();
+
+/** One dialog and one write per document. Await the same result for concurrent
+ * Save and Close. A successful write may still leave newer edits unsaved. */
+export function saveTab(
   ctx: FileOperationsContext,
-  tabIn: NotepadTab,
+  tab: NotepadTab,
   forceSaveAs = false
 ): Promise<boolean> {
-  // Always operate on the freshest content the user has typed; flush any
-  // pending debounce first so we never write a stale buffer.
+  const current = writes.get(tab.id);
+  if (current) return current;
+  const task = writeSnapshot(ctx, tab.id, forceSaveAs)
+    .catch(() => {
+      showNotepadToast(
+        ctx.getToastHost(),
+        'Save failed. Your edits were kept.',
+        'error'
+      );
+      return false;
+    })
+    .finally(() => writes.delete(tab.id));
+  writes.set(tab.id, task);
+  return task;
+}
+
+export function pendingSave(id: string): Promise<boolean> | undefined {
+  return writes.get(id);
+}
+
+async function writeSnapshot(
+  ctx: FileOperationsContext,
+  id: string,
+  forceSaveAs: boolean
+): Promise<boolean> {
   ctx.flushPendingContent();
-  const activeTabId = ctx.getActiveTabId();
-  let tab = tabIn;
-  // Re-fetch after the flush: flushPendingContent replaces the tab object in
-  // the store, so the `tabIn` reference (and its isDirty flag) may be stale.
-  const flushed = ctx.store.getState().tabs.find((t) => t.id === tab.id);
-  if (flushed) tab = flushed;
-  if (tab.id === activeTabId) {
-    const liveValue = ctx.getEditorValue();
-    if (liveValue !== undefined && liveValue !== tab.content) {
-      ctx.store.updateContent(tab.id, liveValue, false);
-      const refreshed = ctx.store.getState().tabs.find((t) => t.id === tab.id);
-      if (refreshed) tab = refreshed;
-    }
-  }
-
-  // No-op for a plain Save on an already-saved tab with no unsaved changes:
-  // no disk write and no toast. "Save As" (forceSaveAs) always proceeds.
-  if (!forceSaveAs && tab.filePath && !tab.isDirty) {
-    return true;
-  }
-
-  // Apply on-save transformations.
+  const lookup = (): NotepadTab | undefined =>
+    ctx.store.getState().tabs.find((t) => t.id === id);
+  const tab = lookup();
+  if (!tab) return false;
+  if (!forceSaveAs && tab.filePath && !tab.isDirty) return true;
   const settings = ctx.store.getSettings();
-  const isActive = tab.id === activeTabId;
-  const editor = ctx.getEditor();
-  let contentToSave = tab.content;
-
-  if (settings.formatOnSave && isActive && editor) {
-    try {
-      await formatDocument(editor);
-      contentToSave = editor.getValue();
-    } catch {
-      // Formatter unavailable for this language — silently keep raw content.
-    }
-  }
-  contentToSave = applyOnSaveTransforms(contentToSave, settings);
-
-  // If transformations changed the content, push it back into the editor and
-  // store before writing so what's on disk matches what the user sees.
-  if (contentToSave !== tab.content) {
-    if (isActive && editor) editor.setValue(contentToSave);
-    ctx.store.updateContent(tab.id, contentToSave, false);
-  }
-
-  const useSaveAs = forceSaveAs || !tab.filePath;
-  let result;
-  try {
-    result = await window.restbro.notepad.saveFile({
-      filePath: useSaveAs ? undefined : tab.filePath,
-      content: contentToSave,
-      defaultName: tab.filePath
-        ? getFileName(tab.filePath)
-        : defaultFileName(tab.title, tab.language),
-    });
-  } catch (e) {
-    const message = e instanceof Error ? e.message : 'Unknown save error';
-    showNotepadToast(ctx.getToastHost(), `Save failed: ${message}`, 'error');
-    return false;
-  }
-
+  const formatted = settings.formatOnSave
+    ? (await formatInBackground(tab.content, tab.language, settings.tabSize))
+        .text
+    : tab.content;
+  const text = applyOnSaveTransforms(formatted, settings);
+  const result = await window.restbro.notepad.saveFile({
+    filePath: forceSaveAs ? undefined : tab.filePath,
+    originalPath: tab.filePath,
+    otherOpenPaths: ctx.store
+      .getState()
+      .tabs.flatMap((t) => (t.id !== id && t.filePath ? [t.filePath] : [])),
+    diskRevision: tab.diskRevision,
+    encoding: tab.encoding,
+    originalContent:
+      tab.filePath && !tab.diskRevision ? tab.savedContent : undefined,
+    content: text,
+    defaultName: tab.filePath
+      ? getFileName(tab.filePath)
+      : defaultFileName(tab.title, tab.language),
+  });
   if (result?.canceled) return false;
-  if (result && result.ok === false && result.error) {
+  if (!result?.ok || !result.filePath) {
     showNotepadToast(
       ctx.getToastHost(),
-      `Save failed: ${result.error}`,
+      result?.error || 'Save failed. Your edits were kept.',
       'error'
     );
     return false;
   }
-
-  const finalPath = result?.filePath || tab.filePath;
-  ctx.store.markSaved(tab.id, finalPath);
-  // Auto-detect language if this was a new file just saved with an extension.
-  if (finalPath && !tab.language) {
-    const lang = detectLanguageFromPath(finalPath);
-    if (lang) ctx.store.updateTab(tab.id, { language: lang });
+  ctx.flushPendingContent();
+  const latest = lookup();
+  if (!latest) return false;
+  if (latest.content === tab.content && text !== latest.content) {
+    ctx.applySavedText(id, text);
+    ctx.store.updateContent(id, text);
   }
+  let language =
+    !latest.languageManuallySelected &&
+    (tab.filePath !== result.filePath || !latest.language)
+      ? (detectLanguageFromPath(result.filePath) ?? latest.language)
+      : latest.language;
+  if (
+    !latest.languageManuallySelected &&
+    (language === 'yaml' || language === 'json') &&
+    looksLikeOpenApi(latest.content)
+  )
+    language = 'swagger';
+  ctx.store.markSaved(id, result.filePath, text, {
+    encoding: result.encoding ?? tab.encoding,
+    diskRevision: result.diskRevision,
+    language,
+  });
+  const clean = !lookup()?.isDirty;
   showNotepadToast(
     ctx.getToastHost(),
-    `Saved ${getFileName(finalPath || tab.title)}`,
-    'success',
-    2000
+    clean
+      ? `Saved ${getFileName(result.filePath)}`
+      : 'Saved the previous version. Newer edits are unsaved.',
+    clean ? 'success' : 'info',
+    2300
   );
-  return true;
+  return clean;
 }
 
 function applyOnSaveTransforms(

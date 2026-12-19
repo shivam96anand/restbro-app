@@ -106,7 +106,7 @@ const CompareToolbar: React.FC<CompareToolbarProps> = ({
         <button
           className={`compare-action-btn ${sortKeysActive ? 'is-active' : ''}`}
           onClick={onSortKeysToggle}
-          title="Sort object keys before diffing (canonicalize)"
+          title="List differences in key order. Key order never affects equality."
           aria-pressed={sortKeysActive}
         >
           <Icon name="sort" /> Sort keys

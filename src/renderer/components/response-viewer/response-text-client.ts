@@ -21,7 +21,7 @@ export class ResponseTextClient {
   private pending = new Map<number, Pending>();
   private id = 0;
   private disposed = false;
-  private completedQuery?: string;
+  private completedQuery?: Extract<Command, { type: 'search' }>;
 
   constructor(text: string) {
     this.local = new ResponseTextDocument(text);
@@ -39,7 +39,7 @@ export class ResponseTextClient {
           const { id, result } = e.data;
           const pending = this.pending.get(id);
           if (pending?.command.type === 'search')
-            this.completedQuery = pending.command.query;
+            this.completedQuery = pending.command;
           pending?.resolve(result);
           this.pending.delete(id);
         };
@@ -75,7 +75,7 @@ export class ResponseTextClient {
   private useLocalFallback(): void {
     this.worker?.terminate();
     this.worker = undefined;
-    if (this.completedQuery) this.local.search(this.completedQuery);
+    if (this.completedQuery) runTextCommand(this.local, this.completedQuery);
     this.completedQuery = undefined;
     for (const { command, resolve } of this.pending.values()) {
       resolve(runTextCommand(this.local, command));

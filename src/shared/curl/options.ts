@@ -73,7 +73,7 @@ function checkValue(name: string, value: string): void {
     value.includes('@');
   const fileForm =
     name === 'form' &&
-    (/^[^=]*=\s*[\"']?[@<]/.test(value) || /;\s*headers\s*=/i.test(value));
+    (/^[^=]*=\s*["']?[@<]/.test(value) || /;\s*headers\s*=/i.test(value));
   if (
     fileData ||
     encodedFile ||
@@ -96,7 +96,11 @@ export function readCurlCommand(raw: string, preview = false): CurlCommand {
   const options: CurlOption[] = [];
   const urls: string[] = [];
   let positional = false;
-  const add = (name: string, value: string | undefined, spelling: string) => {
+  const add = (
+    name: string,
+    value: string | undefined,
+    spelling: string
+  ): void => {
     if (
       !valueOptions.has(name) &&
       !booleanOptions.has(name) &&
@@ -170,7 +174,7 @@ export function readCurlCommand(raw: string, preview = false): CurlCommand {
       globoff = o.name === 'globoff';
   // One response panel cannot represent glob expansion into multiple transfers.
   const withoutIpv6 = url.replace(/\/\/\[[\da-f:.%]+\]/i, '//ipv6');
-  if (!globoff && /[{}\[\]]/.test(withoutIpv6))
+  if (!globoff && /[{}[\]]/.test(withoutIpv6))
     throw new Error(
       'URL globbing is not supported here. Use --globoff for literal brackets, or run each URL separately.'
     );
@@ -181,7 +185,9 @@ export function readCurlCommand(raw: string, preview = false): CurlCommand {
 }
 
 export type CurlValidation = { ok: true } | { ok: false; reason: string };
-export function validateCurlCommand(raw: string): CurlValidation {
+export function checkedCurlCommand(
+  raw: string
+): { ok: true; command: CurlCommand } | { ok: false; reason: string } {
   try {
     const cleaned = raw.trim().replace(/^```(?:bash|sh|shell|zsh)?\s*\n/, '');
     if (!cleaned) throw new Error('Enter a cURL command to run.');
@@ -189,9 +195,13 @@ export function validateCurlCommand(raw: string): CurlValidation {
       throw new Error(
         'Only curl commands can be run here. The command must start with "curl".'
       );
-    readCurlCommand(raw);
-    return { ok: true };
+    return { ok: true, command: readCurlCommand(raw) };
   } catch (error) {
     return { ok: false, reason: (error as Error).message };
   }
+}
+
+export function validateCurlCommand(raw: string): CurlValidation {
+  const result = checkedCurlCommand(raw);
+  return result.ok ? { ok: true } : result;
 }

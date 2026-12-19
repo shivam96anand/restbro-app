@@ -169,3 +169,52 @@ describe('curl-builder.ts', () => {
     });
   });
 });
+
+describe('API to cURL transfer', () => {
+  it.each(['query', 'header'])(
+    'masks custom %s API keys without altering the real command',
+    (location) => {
+      const request = makeRequest({
+        headers: { Authorization: "Bearer first,second'part" },
+        auth: {
+          type: 'api-key',
+          config: { key: 'customName', value: "TOPSECRET'xyz", location },
+        },
+      });
+      const command = buildCurlCommand(request);
+      expect(command).toContain('TOPSECRET');
+      const safe = buildCurlCommand(request, true);
+      expect(safe).not.toMatch(/TOPSECRET|xyz|first|second/);
+      expect(safe).toContain('REDACTED');
+      expect(buildCurlCommand(request)).toBe(command);
+    }
+  );
+  it('round trips literal multipart values and intentionally empty headers', () => {
+    const request = makeRequest({
+      method: 'POST',
+      headers: { 'X-Empty': '', 'Content-Type': 'multipart/form-data' },
+      body: {
+        type: 'form-data',
+        content: '',
+        formDataFields: [
+          { key: 'tag', type: 'text', enabled: true, value: '@literal;type=x' },
+          { key: 'tag', type: 'text', enabled: true, value: '' },
+          { key: 'skip', type: 'file', enabled: false, value: 'unused' },
+        ],
+      },
+    });
+    const command = buildCurlCommand(request);
+    expect(command).toContain("-H 'X-Empty;'");
+    expect(command).toContain(
+      "--form-string 'tag=@literal;type=x' --form-string 'tag='"
+    );
+    expect(command).not.toMatch(/Content-Type|unused|--data-raw/i);
+    request.body!.formDataFields![2].enabled = true;
+    expect(() => buildCurlCommand(request)).toThrow(/API Send/);
+  });
+  it('uses native HEAD semantics', () => {
+    const command = buildCurlCommand(makeRequest({ method: 'HEAD' }));
+    expect(command).toContain('--head');
+    expect(command).not.toContain('-X HEAD');
+  });
+});

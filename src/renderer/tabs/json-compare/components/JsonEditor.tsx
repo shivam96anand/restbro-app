@@ -22,13 +22,13 @@ import {
   validateJsonText,
 } from '../../../components/request/json-error-position';
 import type { DiffDecoration } from '../types';
-import { findTextRangeForPath } from '../utils/diffMap';
+import { checkDuplicateKeys } from '../utils/jsonDocument';
 import Icon from './Icon';
 import './JsonEditor.css';
 
 interface JsonEditorProps {
   value: string;
-  onChange: (value: string) => void;
+  onChange: (value: string, replaced: boolean) => void;
   label: string;
   side: 'left' | 'right';
   onCopy: () => void;
@@ -71,6 +71,7 @@ const JsonEditor = forwardRef<JsonEditorRef, JsonEditorProps>(
   ) => {
     const containerRef = useRef<HTMLDivElement>(null);
     const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+    const syncing = useRef(false);
     const decorationsRef = useRef<string[]>([]);
     const errorDecorationsRef = useRef<string[]>([]);
     const validationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
@@ -81,7 +82,15 @@ const JsonEditor = forwardRef<JsonEditorRef, JsonEditorProps>(
 
     const validateJson = useCallback(
       (text: string) => {
-        const { valid, error } = validateJsonText(text);
+        let { valid, error } = validateJsonText(text);
+        if (valid && text) {
+          try {
+            checkDuplicateKeys(text);
+          } catch (reason) {
+            valid = false;
+            error = (reason as Error).message;
+          }
+        }
         setErrorMsg(error ?? '');
         if (error) addErrorDecoration(error);
         else clearErrorDecorations();
@@ -163,6 +172,7 @@ const JsonEditor = forwardRef<JsonEditorRef, JsonEditorProps>(
         theme: getRestbroMonacoTheme(),
         automaticLayout: true,
         minimap: { enabled: false },
+        stickyScroll: { enabled: false },
         scrollBeyondLastLine: false,
         scrollbar: {
           verticalScrollbarSize: 12,
@@ -188,9 +198,16 @@ const JsonEditor = forwardRef<JsonEditorRef, JsonEditorProps>(
       });
       editorRef.current = editor;
 
-      const changeDisposable = editor.onDidChangeModelContent(() => {
+      let previousLength = editor.getModel()!.getValueLength();
+      const changeDisposable = editor.onDidChangeModelContent((event) => {
+        const replaced = event.changes.some(
+          (change) =>
+            change.rangeOffset === 0 && change.rangeLength === previousLength
+        );
+        previousLength = editor.getModel()!.getValueLength();
+        if (syncing.current) return;
         const newValue = editor.getValue();
-        onChange(newValue);
+        onChange(newValue, replaced);
         scheduleValidate(newValue);
       });
       validateJson(value);
@@ -206,7 +223,14 @@ const JsonEditor = forwardRef<JsonEditorRef, JsonEditorProps>(
     // ---------- sync prop value into editor ----------
     useEffect(() => {
       if (editorRef.current && editorRef.current.getValue() !== value) {
-        editorRef.current.setValue(value);
+        if (validationTimerRef.current)
+          clearTimeout(validationTimerRef.current);
+        syncing.current = true;
+        try {
+          editorRef.current.setValue(value);
+        } finally {
+          syncing.current = false;
+        }
         validateJson(value);
       }
     }, [value, validateJson]);
@@ -238,67 +262,16 @@ const JsonEditor = forwardRef<JsonEditorRef, JsonEditorProps>(
       revealPath: (path: string) => {
         const editor = editorRef.current;
         if (!editor) return;
-        const model = editor.getModel();
-        if (!model) return;
-
-        const segments =
-          path === ''
-            ? []
-            : path
-                .slice(1)
-                .split('/')
-                .map((s) => s.replace(/~1/g, '/').replace(/~0/g, '~'));
-
-        if (segments.length === 0) {
-          editor.revealLine(1, monaco.editor.ScrollType.Smooth);
-          editor.focus();
-          return;
-        }
-
-        let targetRange: monaco.Range | null = null;
-
-        const exact = findTextRangeForPath(model.getValue(), path);
-        if (exact) {
-          targetRange = new monaco.Range(
-            exact.startLine,
-            exact.startColumn,
-            exact.endLine,
-            exact.endColumn
-          );
-        } else {
-          // Fallback: key-name walk (best effort).
-          const lineCount = model.getLineCount();
-          let searchStartLine = 1;
-          for (const seg of segments) {
-            if (!isNaN(Number(seg))) continue;
-            const searchRange = new monaco.Range(
-              searchStartLine,
-              1,
-              lineCount,
-              model.getLineMaxColumn(lineCount)
-            );
-            const escaped = seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            const matches = model.findMatches(
-              `"${escaped}"\\s*:`,
-              searchRange,
-              true,
-              false,
-              null,
-              false
-            );
-            if (matches.length === 0) break;
-            targetRange = matches[0].range;
-            searchStartLine = targetRange.startLineNumber + 1;
-          }
-        }
-
-        if (targetRange) {
-          editor.revealRangeInCenter(
-            targetRange,
-            monaco.editor.ScrollType.Smooth
-          );
-          editor.setSelection(targetRange);
-        }
+        const target = decorations.find((d) => d.path === path);
+        if (!target) return;
+        const range = new monaco.Range(
+          target.startLine,
+          target.startColumn,
+          target.endLine,
+          target.endColumn
+        );
+        editor.revealRangeInCenter(range, monaco.editor.ScrollType.Smooth);
+        editor.setSelection(range);
         editor.focus();
       },
       focusEditor: () => editorRef.current?.focus(),

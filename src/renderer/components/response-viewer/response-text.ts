@@ -24,7 +24,15 @@ export function bodyStats(text: string): BodyStats {
   return { chars: text.length, bytes, lines };
 }
 
-function jsonSource(body: string): string | null {
+function jsonSource(body: string, strict = false): string | null {
+  if (strict) {
+    try {
+      JSON.parse(body);
+      return body;
+    } catch {
+      return null;
+    }
+  }
   const text = body.trim().replace(/^\)\]\}',?\s*/, '');
   try {
     JSON.parse(text);
@@ -49,10 +57,13 @@ function jsonSource(body: string): string | null {
  * above Number.MAX_SAFE_INTEGER and discard duplicate keys and numeric spelling. */
 export function formatResponseJson(
   body: string,
-  pretty: boolean
+  pretty: boolean,
+  strict = false,
+  indent = 2
 ): string | null {
-  const text = jsonSource(body);
+  const text = jsonSource(body, strict);
   if (text === null) return null;
+  const padding = ' '.repeat(Math.max(0, Math.min(indent, 10)));
   let result = '';
   let depth = 0;
   let previous = '';
@@ -69,7 +80,7 @@ export function formatResponseJson(
         (afterOpen && !closing) ||
         previous === ','
       )
-        result += '\n' + '  '.repeat(Math.min(depth, 64));
+        result += '\n' + padding.repeat(Math.min(depth, 64));
       else if (previous === ':') result += ' ';
     }
     result += token;
@@ -79,7 +90,15 @@ export function formatResponseJson(
   return result;
 }
 
+export interface SearchOptions {
+  pretty?: boolean;
+  caseSensitive?: boolean;
+  wholeWord?: boolean;
+  regex?: boolean;
+}
+
 export interface SearchResult {
+  length?: number;
   total: number;
   index: number;
   offset: number;
@@ -88,7 +107,9 @@ export interface SearchResult {
 /** Keep one offset per 128 matches, even for queries matching every character. */
 export class ResponseTextDocument {
   private formatted?: string | null;
+  private rawNormalized?: string;
   private searchText?: string;
+  private regex = false;
   private quotes?: Uint8Array;
   private searchPattern: RegExp | null = null;
   private checkpoints: number[] = [];
@@ -106,6 +127,10 @@ export class ResponseTextDocument {
     return this.formatted;
   }
 
+  strictPretty(indent = 2): string | null {
+    return formatResponseJson(this.raw, true, true, indent);
+  }
+
   minified(): string | null {
     return formatResponseJson(this.raw, false);
   }
@@ -119,27 +144,48 @@ export class ResponseTextDocument {
   }
 
   private normalizedText(): string {
-    return (this.searchText ??= this.raw.replace(/\r\n?/g, '\n'));
+    return (this.rawNormalized ??= this.raw.replace(/\r\n?/g, '\n'));
   }
 
-  search(query: string): SearchResult {
+  search(query: string, options?: SearchOptions): SearchResult {
     this.total = 0;
     this.checkpoints = [];
     this.searchPattern = null;
     if (query) {
       // CodeMirror normalizes line endings in its selection offsets.
-      const text = this.normalizedText();
-      this.searchPattern = new RegExp(
-        query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
-        'gi'
-      );
+      this.searchText = options?.pretty
+        ? (this.pretty() ?? '')
+        : this.normalizedText();
+      this.regex = options?.regex ?? false;
+      const pattern = this.regex
+        ? query
+        : query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      try {
+        this.searchPattern = new RegExp(
+          options?.wholeWord ? '\\b(?:' + pattern + ')\\b' : pattern,
+          options?.caseSensitive ? 'gm' : 'gim'
+        );
+      } catch {
+        return this.match(0);
+      }
       let match: RegExpExecArray | null;
-      while ((match = this.searchPattern.exec(text))) {
+      while ((match = this.nextMatch())) {
         if (this.total % 128 === 0) this.checkpoints.push(match.index);
         this.total++;
       }
     }
     return this.match(0);
+  }
+
+  private nextMatch(): RegExpExecArray | null {
+    if (!this.searchPattern || !this.searchText) return null;
+    let match: RegExpExecArray | null;
+    while ((match = this.searchPattern.exec(this.searchText))) {
+      if (match[0].length) return match;
+      // A zero-length regex match must advance before the next lookup.
+      this.searchPattern.lastIndex++;
+    }
+    return null;
   }
 
   match(index: number): SearchResult {
@@ -148,11 +194,16 @@ export class ResponseTextDocument {
     index = ((index % this.total) + this.total) % this.total;
     const checkpoint = Math.floor(index / 128);
     this.searchPattern.lastIndex = this.checkpoints[checkpoint];
-    let offset = this.searchPattern.lastIndex;
+    let match: RegExpExecArray | null = null;
     for (let i = 0; i <= index % 128; i++) {
-      offset = this.searchPattern.exec(this.searchText)!.index;
+      match = this.nextMatch();
     }
-    return { total: this.total, index, offset };
+    return {
+      total: this.total,
+      index,
+      offset: match!.index,
+      ...(this.regex && { length: match![0].length }),
+    };
   }
 }
 
@@ -161,8 +212,9 @@ export type TextResult = ReturnType<ResponseTextDocument[TextOperation]>;
 export type TextCommand =
   | { type: 'init'; text: string }
   | { type: 'stats' | 'pretty' | 'minified' | 'quoteIndex' }
+  | { type: 'strictPretty'; indent?: number }
   | { type: 'path' | 'match'; offset: number }
-  | { type: 'search'; query: string };
+  | { type: 'search'; query: string; options?: SearchOptions };
 
 export function runTextCommand(
   doc: ResponseTextDocument,
@@ -174,8 +226,10 @@ export function runTextCommand(
     case 'pretty':
     case 'minified':
       return doc[command.type]();
+    case 'strictPretty':
+      return doc.strictPretty(command.indent);
     case 'search':
-      return doc.search(command.query);
+      return doc.search(command.query, command.options);
     case 'path':
       return doc.path(command.offset);
     case 'match':

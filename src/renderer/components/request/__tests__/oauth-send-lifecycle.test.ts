@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RequestDataManager } from '../request-data-manager';
+import { SEND_WITHOUT_VERIFICATION_ONCE } from '../send-options-manager';
 import { OAuth2Manager } from '../OAuth2Manager';
 import { RequestEditorsManager } from '../request-editors-manager';
 import { VariableResolver } from '../VariableResolver';
@@ -69,7 +70,90 @@ describe('OAuth sending and cancellation', () => {
     data = new RequestDataManager(onError, editors);
     data.setCurrentRequest(request);
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('isolates the one-time exception to the IPC copy and does not retry a 401', async () => {
+    data.setupSendButton();
+    const button = document.querySelector<HTMLButtonElement>('#send-request')!;
+    const trigger = (requestId: string): void => {
+      button.dispatchEvent(
+        new CustomEvent(SEND_WITHOUT_VERIFICATION_ONCE, {
+          detail: { requestId },
+        })
+      );
+    };
+    send.mockResolvedValueOnce({ status: 401 });
+    const received = vi.fn();
+    document.addEventListener('response-received', received, { once: true });
+    trigger('another-request');
+    button.disabled = true;
+    trigger(request.id);
+    expect(data['sendingRequestIds'].size).toBe(0);
+    button.disabled = false;
+    trigger(request.id);
+    await vi.waitFor(() => expect(received).toHaveBeenCalledOnce());
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0][0].allowInsecureTls).toBe(true);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+    expect(received.mock.calls[0][0].detail.request).not.toHaveProperty(
+      'allowInsecureTls'
+    );
+    expect(data.getCurrentRequest()).not.toHaveProperty('allowInsecureTls');
+    expect(request).not.toHaveProperty('allowInsecureTls');
+    button.click();
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(send.mock.calls[1][0]).not.toHaveProperty('allowInsecureTls');
+  });
+
+  it('does not retry a one-time send on a thrown authentication error', async () => {
+    send.mockRejectedValueOnce(new Error('401 Unauthorized'));
+    await data['sendRequest']('without-verification-once');
+    expect(send).toHaveBeenCalledOnce();
+    expect(onError).toHaveBeenCalledOnce();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('treats a declined native confirmation as cancellation and leaves the next send verified', async () => {
+    const cancelled = vi.fn();
+    document.addEventListener('request-cancelled', cancelled, { once: true });
+    send.mockRejectedValueOnce(new Error('Request cancelled by user'));
+    await data['sendRequest']('without-verification-once');
+    expect(cancelled).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
+    await data['sendRequest']();
+    expect(send.mock.calls[1][0]).not.toHaveProperty('allowInsecureTls');
+  });
+
+  it('keeps OAuth verification separate even when a fresh token is needed', async () => {
+    request.auth!.config.expiresAt = '2000-01-01';
+    delete request.auth!.config.refreshToken;
+    await data['sendRequest']('without-verification-once');
+    expect(get).toHaveBeenCalledOnce();
+    expect(get.mock.calls[0][0]).not.toHaveProperty('allowInsecureTls');
+    expect(send.mock.calls[0][0]).toMatchObject({
+      allowInsecureTls: true,
+      auth: { config: { accessToken: 'new-access' } },
+    });
+  });
+
+  it('discards saved or edited TLS overrides on normal sends and retries', async () => {
+    const saved = { ...request, allowInsecureTls: true };
+    data.setCurrentRequest(saved);
+    expect(saved.allowInsecureTls).toBe(true);
+    expect(data.getCurrentRequest()).not.toHaveProperty('allowInsecureTls');
+    data.updateCurrentRequest({ allowInsecureTls: true });
+    expect(data.getCurrentRequest()).not.toHaveProperty('allowInsecureTls');
+    send.mockResolvedValueOnce({ status: 401 });
+    await data['sendRequest']();
+    expect(send).toHaveBeenCalledTimes(2);
+    for (const [payload] of send.mock.calls) {
+      expect(payload).not.toHaveProperty('allowInsecureTls');
+    }
+  });
 
   it('refreshes once on an HTTP 401, retains the rotated refresh token, and records the token used', async () => {
     send.mockResolvedValueOnce({ status: 401 });

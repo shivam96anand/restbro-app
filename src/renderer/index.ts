@@ -383,6 +383,9 @@ class RestbroRenderer {
   }
 
   private bindSettingsButton(): void {
+    document.addEventListener('open-certificate-settings', () =>
+      this.settingsModal.open('security')
+    );
     const button = document.getElementById('settings-button');
     if (!button) return;
     button.addEventListener('click', () => {

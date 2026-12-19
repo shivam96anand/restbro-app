@@ -8,7 +8,7 @@
  */
 import * as monaco from 'monaco-editor';
 import { forceInitialViewportTokenization } from '../request/monaco-tokenization';
-import { resetFoldingRanges } from '../request/monaco-folding';
+import { NotepadModels } from './notepad-models';
 import {
   NotepadSettings,
   NotepadState,
@@ -30,14 +30,17 @@ import {
 } from './notepad-language';
 import { renderMarkdown } from './notepad-markdown';
 import { highlightCodeBlocks } from './notepad-md-highlight';
-import { isSwaggerContent, renderSwagger } from './notepad-swagger';
+import {
+  cancelSwagger,
+  isSwaggerContent,
+  renderSwagger,
+} from './notepad-swagger';
 import { formatJson } from './notepad-json';
-import { formatText } from './notepad-format';
+import { formatInBackground } from './notepad-format';
 
 export interface PaneHost {
   store: NotepadStore;
   getSettings: () => NotepadSettings;
-  getToastHost: () => HTMLElement;
   onFocusPane: (paneId: number) => void;
   onActivateTab: (paneId: number, tabId: string) => void;
   onCloseTab: (tabId: string) => void;
@@ -52,7 +55,7 @@ export interface PaneHost {
   onReorderInPane: (paneId: number, fromRel: number, toRel: number) => void;
   /** Fired on content/cursor changes so the manager can refresh the status bar. */
   onEditorActivity: (paneId: number) => void;
-  onDropFiles: (paneId: number, paths: string[]) => void;
+  models: NotepadModels;
 }
 
 interface PaneElements {
@@ -71,7 +74,8 @@ export class PaneController {
   private els!: PaneElements;
   private isApplyingState = false;
   private contentTimer: number | null = null;
-  private previewTimer: number | null = null;
+  private preview?: Pick<NotepadTab, 'id' | 'content' | 'language'>;
+  private dragDepth = 0;
   private lastTabId: string | undefined;
   private focused = false;
   private cursor: CursorPosition = {
@@ -94,7 +98,7 @@ export class PaneController {
       this.els.editorHost,
       { fontSize: s.fontSize, wordWrap: s.wordWrap, tabSize: s.tabSize },
       {
-        onContentChange: (value) => this.handleContentChange(value),
+        onContentChange: () => this.handleContentChange(),
         onCursorChange: (lineNumber, column, selectionLength) => {
           this.cursor = { lineNumber, column, selectionLength };
           if (this.focused) this.host.onEditorActivity(this.paneId);
@@ -117,6 +121,7 @@ export class PaneController {
     if (activeId !== this.lastTabId) {
       // Persist the outgoing tab's edits + view state before switching.
       this.flushPending();
+      if (activeId === this.lastTabId) return; // Flush can synchronously re-render.
       this.saveViewState(this.lastTabId);
       this.lastTabId = activeId;
       this.loadActive();
@@ -131,7 +136,7 @@ export class PaneController {
   private syncLanguage(): void {
     const tab = this.getActiveTab();
     if (!tab || !this.editor) return;
-    const desired = monacoLanguageFor(tab.language, this.editor.getValue());
+    const desired = monacoLanguageFor(tab.language, tab.content);
     if (this.editor.getModel()?.getLanguageId() !== desired) {
       setEditorLanguage(this.editor, desired);
     }
@@ -139,10 +144,6 @@ export class PaneController {
 
   getEditor(): monaco.editor.IStandaloneCodeEditor | null {
     return this.editor;
-  }
-
-  getEditorValue(): string | undefined {
-    return this.editor?.getValue();
   }
 
   getActiveTab(): NotepadTab | undefined {
@@ -174,8 +175,8 @@ export class PaneController {
     this.editor?.updateOptions({
       fontSize: s.fontSize,
       wordWrap: s.wordWrap,
-      tabSize: s.tabSize,
     });
+    this.editor?.getModel()?.updateOptions({ tabSize: s.tabSize });
   }
 
   setLanguage(language: string): void {
@@ -202,30 +203,34 @@ export class PaneController {
    * Pretty-print the active tab in place (preserves the undo stack).
    * Returns the formatter error when the content can't be formatted.
    */
-  formatDocument(): { ok: boolean; error?: string } {
-    if (!this.editor) return { ok: false };
-    const current = this.editor.getValue();
+  async formatDocument(): Promise<{ ok: boolean; error?: string }> {
+    const model = this.editor?.getModel();
+    if (!this.editor || !model) return { ok: false };
+    const version = model.getVersionId();
     const language = this.getActiveTab()?.language;
-    const result = formatText(
+    const current = model.getValue();
+    const result = await formatInBackground(
       current,
       language,
       this.host.getSettings().tabSize
     );
+    // The user can still type, close or switch tabs while the worker runs.
+    if (
+      this.editor?.getModel() !== model ||
+      model.getVersionId() !== version ||
+      this.getActiveTab()?.language !== language
+    )
+      return { ok: true };
     if (!result.ok) return { ok: false, error: result.error };
-    if (result.text === current) return { ok: true };
-    const model = this.editor.getModel();
-    if (!model) return { ok: false };
-    this.editor.executeEdits('notepad-format', [
-      { range: model.getFullModelRange(), text: result.text },
-    ]);
-    this.editor.pushUndoStop();
+    if (result.text !== current) {
+      this.editor.pushUndoStop();
+      this.editor.executeEdits('notepad-format', [
+        { range: model.getFullModelRange(), text: result.text },
+      ]);
+      this.editor.pushUndoStop();
+      this.flushPending();
+    }
     return { ok: true };
-  }
-
-  /** Re-render the preview pane immediately (used on preview toggle). */
-  refreshPreview(): void {
-    this.updatePreview();
-    this.layout();
   }
 
   /** Force-flush any in-flight content debounce into the store. */
@@ -248,7 +253,7 @@ export class PaneController {
 
   dispose(): void {
     if (this.contentTimer) clearTimeout(this.contentTimer);
-    if (this.previewTimer) clearTimeout(this.previewTimer);
+    cancelSwagger(this.els.previewBody);
     this.editor?.dispose();
     this.editor = null;
     this.root.innerHTML = '';
@@ -256,44 +261,29 @@ export class PaneController {
 
   // ---- internals ---------------------------------------------------------
 
-  private handleContentChange(value: string): void {
-    if (this.isApplyingState) return;
-    const tabId = this.lastTabId;
-    if (!tabId) return;
-    if (!value.trim()) this.maybeAutoDetectLanguage(value);
+  private handleContentChange(): void {
+    if (this.isApplyingState || !this.lastTabId) return;
+    if (!this.editor?.getModel()?.getValueLength())
+      this.maybeAutoDetectLanguage('');
     if (this.focused) this.host.onEditorActivity(this.paneId);
-    this.schedulePreviewRender(value);
-    if (this.contentTimer) clearTimeout(this.contentTimer);
-    this.contentTimer = window.setTimeout(() => {
-      this.contentTimer = null;
-      const stillExists = this.host.store
-        .getState()
-        .tabs.some((t) => t.id === tabId);
-      if (!stillExists) return;
-      this.host.store.updateContent(tabId, value, true);
-    }, 300);
+    // Avoid materializing multi-megabyte strings on every keystroke. Flush
+    // synchronously at save, close and switch boundaries.
+    if (this.contentTimer !== null) clearTimeout(this.contentTimer);
+    this.contentTimer = window.setTimeout(() => this.flushPending(), 300);
   }
 
   private loadActive(): void {
-    const tab = this.getActiveTab();
-    this.applyContent(tab?.content ?? '', tab);
-  }
-
-  private applyContent(content: string, tab: NotepadTab | undefined): void {
     if (!this.editor) return;
-    if (this.contentTimer) {
-      clearTimeout(this.contentTimer);
-      this.contentTimer = null;
-    }
+    const tab = this.getActiveTab();
     this.isApplyingState = true;
-    this.editor.setValue(content);
-    const desired = monacoLanguageFor(tab?.language, content);
-    if (this.editor.getModel()?.getLanguageId() !== desired) {
-      setEditorLanguage(this.editor, desired);
-    }
-    // Without this, restoreViewState() merges the saved folds into the previous
-    // tab's still-live ranges and paints fold arrows at that document's lines.
-    resetFoldingRanges(this.editor);
+    const model = tab
+      ? this.host.models.get(tab, this.host.getSettings().tabSize)
+      : null;
+    this.editor.updateOptions({
+      showFoldingControls:
+        model?.getLanguageId() === 'json' ? 'always' : 'mouseover',
+    });
+    this.editor.setModel(model);
     if (tab?.viewState) {
       try {
         this.editor.restoreViewState(
@@ -369,24 +359,31 @@ export class PaneController {
     }
   }
 
-  private schedulePreviewRender(value: string): void {
-    const active = this.getActiveTab();
-    if (!active?.previewMode) return;
-    if (this.previewTimer) clearTimeout(this.previewTimer);
-    this.previewTimer = window.setTimeout(() => {
-      this.previewTimer = null;
-      this.renderPreview(value, this.getActiveTab()?.language);
-    }, 200);
-  }
-
   private updatePreview(): void {
     const active = this.getActiveTab();
     const on = Boolean(active?.previewMode);
     this.els.previewPane.classList.toggle('hidden', !on);
     this.els.resizeSplitter.classList.toggle('hidden', !on);
     if (on && active) {
+      if (
+        this.preview?.id === active.id &&
+        this.preview.language === active.language &&
+        this.preview.content === active.content
+      )
+        return;
+      cancelSwagger(this.els.previewBody);
+      this.preview = {
+        id: active.id,
+        language: active.language,
+        content: active.content,
+      };
       this.renderPreview(active.content, active.language);
     } else {
+      if (this.preview) {
+        cancelSwagger(this.els.previewBody);
+        this.els.previewBody.replaceChildren();
+        this.preview = undefined;
+      }
       this.els.editorHost.style.flex = '';
       this.els.previewPane.style.flex = '';
     }
@@ -461,13 +458,17 @@ export class PaneController {
     });
   }
 
+  hideDropOverlay(): void {
+    this.dragDepth = 0;
+    this.els.dropOverlay.classList.add('hidden');
+  }
+
   private attachDragDrop(): void {
     const overlay = this.els.dropOverlay;
     const area = this.els.editorArea;
-    let depth = 0;
     area.addEventListener('dragenter', (e) => {
       if (!e.dataTransfer?.types.includes('Files')) return;
-      depth += 1;
+      this.dragDepth += 1;
       overlay.classList.remove('hidden');
     });
     area.addEventListener('dragover', (e) => {
@@ -476,17 +477,12 @@ export class PaneController {
       e.dataTransfer.dropEffect = 'copy';
     });
     area.addEventListener('dragleave', () => {
-      depth = Math.max(0, depth - 1);
-      if (depth === 0) overlay.classList.add('hidden');
+      this.dragDepth = Math.max(0, this.dragDepth - 1);
+      if (this.dragDepth === 0) overlay.classList.add('hidden');
     });
     area.addEventListener('drop', (e) => {
       e.preventDefault();
-      depth = 0;
-      overlay.classList.add('hidden');
-      const paths = Array.from(e.dataTransfer?.files || [])
-        .map((f) => (f as File & { path?: string }).path)
-        .filter((p): p is string => Boolean(p));
-      if (paths.length) this.host.onDropFiles(this.paneId, paths);
+      this.hideDropOverlay();
     });
   }
 

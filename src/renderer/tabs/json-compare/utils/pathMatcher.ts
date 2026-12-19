@@ -19,20 +19,17 @@ export function normalizeIgnorePatterns(
 }
 
 function patternToRegex(pattern: string): RegExp {
-  const normalized = pattern.startsWith('/') ? pattern : '/' + pattern;
-  // Escape regex specials, then re-introduce ** and * placeholders.
-  // Use sentinel tokens to avoid clashes during escape.
-  const escaped = normalized
-    // eslint-disable-next-line no-control-regex
-    .replace(/\*\*/g, '\u0000DOUBLESTAR\u0000')
-    // eslint-disable-next-line no-control-regex
-    .replace(/\*/g, '\u0000SINGLESTAR\u0000')
-    .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
-    // eslint-disable-next-line no-control-regex
-    .replace(/\u0000DOUBLESTAR\u0000/g, '.*')
-    // eslint-disable-next-line no-control-regex
-    .replace(/\u0000SINGLESTAR\u0000/g, '[^/]*');
-  return new RegExp('^' + escaped + '$');
+  const segments = pattern.replace(/^\//, '').split('/');
+  const source = segments
+    .map((segment) => {
+      if (segment === '**') return '(?:/[^/]*)*';
+      return (
+        '/' +
+        segment.replace(/[.+?^$}{()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*')
+      );
+    })
+    .join('');
+  return new RegExp('^' + source + '$');
 }
 
 export function buildIgnoreMatcher(

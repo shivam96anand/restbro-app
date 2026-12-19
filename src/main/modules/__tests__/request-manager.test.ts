@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { emptyCertificates } from '../certificate-store';
 
 // Mock electron before import
 vi.mock('electron', async () => import('../../../__mocks__/electron'));
@@ -7,13 +8,14 @@ vi.mock('electron', async () => import('../../../__mocks__/electron'));
 vi.mock('../store-manager', () => ({
   storeManager: {
     getState: vi.fn(),
+    getCertificateStore: (): typeof emptyCertificates => emptyCertificates,
   },
 }));
 
 vi.mock('../variables', () => ({
   composeFinalRequest: vi.fn(),
   buildFolderVars: vi.fn(),
-  scanUnresolvedVars: vi.fn(),
+  unresolvedInputs: vi.fn(),
 }));
 
 vi.mock('../oauth', () => ({
@@ -80,7 +82,7 @@ import { storeManager } from '../store-manager';
 import {
   composeFinalRequest,
   buildFolderVars,
-  scanUnresolvedVars,
+  unresolvedInputs,
 } from '../variables';
 import { oauthManager } from '../oauth';
 import { RequestBuilder } from '../request-builder';
@@ -152,7 +154,7 @@ describe('request-manager.ts', () => {
       body: req.body,
       auth: req.auth,
     }));
-    vi.mocked(scanUnresolvedVars).mockReturnValue([]);
+    vi.mocked(unresolvedInputs).mockReturnValue([]);
     vi.mocked(oauthManager.getTokenInfo).mockReturnValue({
       isValid: true,
       expiresIn: 3600,
@@ -245,7 +247,7 @@ describe('request-manager.ts', () => {
     });
 
     it('returns 400 when unresolved variables are found in the URL', async () => {
-      vi.mocked(scanUnresolvedVars).mockReturnValue(['{{MISSING_VAR}}']);
+      vi.mocked(unresolvedInputs).mockReturnValue(['{{MISSING_VAR}}']);
 
       const request = createRequest({
         url: 'https://api.example.com/{{MISSING_VAR}}',
@@ -260,7 +262,7 @@ describe('request-manager.ts', () => {
     });
 
     it('proceeds with request when there are no unresolved variables', async () => {
-      vi.mocked(scanUnresolvedVars).mockReturnValue([]);
+      vi.mocked(unresolvedInputs).mockReturnValue([]);
 
       const res = mockHttpResponse(200, '{"ok":true}');
       vi.mocked(https.request).mockImplementation((_opts: any, cb: any) => {

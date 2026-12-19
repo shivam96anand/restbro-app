@@ -1,41 +1,36 @@
-interface LoadTestProgressTick {
-  runId: string;
-  scheduled: number;
-  sent: number;
-  completed: number;
-  inFlight: number;
-  elapsedSec: number;
-}
+import type {
+  LoadTestProgressTick,
+  LoadTestReport,
+} from '../../../shared/types';
+import { targetLabel, escapeReportText } from '../../../shared/loadtest-report';
 
 export class RunProgress {
   private container: HTMLElement | null = null;
-  private config: any = null;
+
   private totalPlanned = 0;
   private durationSec = 0;
 
   public onCancel: (() => void) | null = null;
 
-  render(container: HTMLElement, config: any): void {
+  render(container: HTMLElement, config: LoadTestReport): void {
     this.container = container;
-    this.config = config;
+
     this.totalPlanned = Math.floor((config.rpm * config.durationSec) / 60);
     this.durationSec = Math.max(0, config.durationSec ?? 0);
 
-    const targetDescription =
-      config.target.kind === 'adhoc'
-        ? `${config.target.method} ${config.target.url}`
-        : `Collection Request`;
-
+    const targetDescription = escapeReportText(
+      targetLabel(config) + ' · ' + config.environmentName
+    );
     container.innerHTML = `
       <div class="load-test-progress">
         <div class="progress-header">
           <div class="test-info">
             <div class="info-row">
               <span class="info-label">Target:</span>
-              <span class="info-value">${targetDescription}</span>
+              <span class="info-value" style="overflow-wrap:anywhere">${targetDescription}</span>
             </div>
             <div class="info-row">
-              <span class="info-label">Rate:</span>
+              <span class="info-label">Planned rate</span>
               <span class="info-value">${config.rpm} requests/minute</span>
             </div>
             <div class="info-row">
@@ -49,7 +44,7 @@ export class RunProgress {
         <div class="progress-section">
           <div class="progress-bar-container">
             <div class="progress-label">
-              <span>Progress</span>
+              <span>Send window</span>
               <span id="progress-percentage">0%</span>
             </div>
             <div class="progress-bar">
@@ -67,7 +62,7 @@ export class RunProgress {
               <div class="stat-value" id="stat-sent">0</div>
             </div>
             <div class="stat-card">
-              <div class="stat-label">Completed</div>
+              <div class="stat-label">Settled</div>
               <div class="stat-value" id="stat-completed">0</div>
             </div>
             <div class="stat-card">
@@ -82,11 +77,11 @@ export class RunProgress {
               <span class="timing-value" id="elapsed-time">0s</span>
             </div>
             <div class="timing-row">
-              <span class="timing-label">ETA:</span>
+              <span class="timing-label">Time left to send</span>
               <span class="timing-value" id="eta-time">Calculating...</span>
             </div>
             <div class="timing-row">
-              <span class="timing-label">Current Rate:</span>
+              <span class="timing-label">HTTP throughput</span>
               <span class="timing-value" id="current-rate">0 RPS</span>
             </div>
           </div>
@@ -111,9 +106,16 @@ export class RunProgress {
   updateProgress(progress: LoadTestProgressTick): void {
     if (!this.container) return;
 
-    // A run is bounded by its configured duration, so progress and ETA are
-    // both derived from the clock. Mixing a request-count percentage with a
-    // rate-derived ETA made the two disagree (25% done, yet ETA > remaining).
+    const phase = document.getElementById('loadtest-phase');
+    if (phase)
+      phase.textContent =
+        progress.phase === 'preparing'
+          ? 'Preparing authorization…'
+          : progress.phase === 'draining'
+            ? 'Waiting for outstanding requests…'
+            : progress.phase === 'cancelled'
+              ? 'Cancelling…'
+              : 'Sending requests';
     const percentage = this.computeProgressPercentage(progress);
     const progressFill = this.container.querySelector(
       '#progress-fill'
@@ -160,45 +162,24 @@ export class RunProgress {
   }
 
   private computeProgressPercentage(progress: LoadTestProgressTick): number {
-    if (this.durationSec > 0) {
-      return Math.min((progress.elapsedSec / this.durationSec) * 100, 100);
-    }
-    return this.totalPlanned > 0
-      ? (progress.completed / this.totalPlanned) * 100
-      : 0;
+    return progress.phase === 'preparing'
+      ? 0
+      : Math.min(100, (progress.elapsedSec * 100) / this.durationSec);
   }
 
   private updateETA(progress: LoadTestProgressTick): void {
-    if (!this.container) return;
-
-    const etaElement = this.container.querySelector('#eta-time') as HTMLElement;
-    if (!etaElement) return;
-
-    if (this.durationSec > 0) {
-      const remainingSec = this.durationSec - progress.elapsedSec;
-      etaElement.textContent =
-        remainingSec > 0 ? this.formatDuration(remainingSec) : 'Complete';
-      return;
-    }
-
-    if (progress.completed === 0) {
-      etaElement.textContent = 'Calculating...';
-      return;
-    }
-
-    const remaining = this.totalPlanned - progress.completed;
-    if (remaining <= 0) {
-      etaElement.textContent = 'Complete';
-      return;
-    }
-
-    const rate = progress.completed / progress.elapsedSec; // completions per second
-    if (rate > 0) {
-      const etaSeconds = remaining / rate;
-      etaElement.textContent = this.formatDuration(etaSeconds);
-    } else {
-      etaElement.textContent = 'Calculating...';
-    }
+    const eta = this.container?.querySelector('#eta-time');
+    if (!eta) return;
+    eta.textContent =
+      progress.phase === 'preparing'
+        ? 'Preparing…'
+        : progress.phase === 'draining'
+          ? 'Waiting for responses…'
+          : progress.phase === 'cancelled'
+            ? 'Cancelling…'
+            : this.formatDuration(
+                Math.ceil(Math.max(0, this.durationSec - progress.elapsedSec))
+              );
   }
 
   private updateCurrentRate(progress: LoadTestProgressTick): void {
@@ -210,8 +191,9 @@ export class RunProgress {
     if (!rateElement) return;
 
     if (progress.elapsedSec > 0) {
-      const rate = progress.completed / progress.elapsedSec;
-      rateElement.textContent = `${rate.toFixed(1)} RPS`;
+      const rate =
+        (progress.responses ?? progress.completed) / progress.elapsedSec;
+      rateElement.textContent = `${rate.toFixed(2)} RPS`;
     } else {
       rateElement.textContent = '0 RPS';
     }

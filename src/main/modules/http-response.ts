@@ -65,6 +65,7 @@ export function readHttpResponse(
     const body = RequestErrorFormatter.formatDecompressionError(error);
     resolve({
       status: 422,
+      clientFailure: 'decoding',
       statusText: 'Decompression Error',
       headers: { 'Content-Type': 'application/json' },
       body,

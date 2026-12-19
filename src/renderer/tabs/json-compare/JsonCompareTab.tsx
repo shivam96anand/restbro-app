@@ -3,7 +3,7 @@
  *
  * Responsibilities:
  *  - load/persist UI state via main-process StoreManager
- *  - own the diff result via useJsonDiff (worker + inline fallback)
+ *  - own the diff result via useJsonDiff (cancellable worker)
  *  - wire keyboard shortcuts + diff navigation
  *  - render toolbar, options panel, both editors, diff table
  */
@@ -22,7 +22,7 @@ import CompareHeader from './components/CompareHeader';
 import CompareToolbar from './components/CompareToolbar';
 import CompareOptionsPanel from './components/CompareOptionsPanel';
 import { useJsonDiff } from './hooks/useJsonDiff';
-import { useComparePersistence } from './hooks/useComparePersistence';
+import { useCompareInputs } from './hooks/useCompareInputs';
 import { useCompareShortcuts } from './hooks/useCompareShortcuts';
 import { diffRowsToJsonPatch, diffRowsToMarkdown } from './utils/exportDiff';
 import './styles.css';
@@ -67,8 +67,6 @@ function downloadText(filename: string, text: string, mime: string): void {
 }
 
 const JsonCompareTab: React.FC = () => {
-  const { loaded, state, setState } = useComparePersistence();
-
   const [leftValid, setLeftValid] = useState(true);
   const [rightValid, setRightValid] = useState(true);
   const [ignorePathsOpen, setIgnorePathsOpen] = useState(false);
@@ -79,17 +77,37 @@ const JsonCompareTab: React.FC = () => {
   } | null>(null);
   const [exportToast, setExportToast] = useState<string | null>(null);
 
+  const showToast = useCallback((msg: string) => {
+    setExportToast(msg);
+    setTimeout(() => setExportToast(null), 2200);
+  }, []);
+
+  const {
+    loaded,
+    state,
+    setState,
+    setLeft,
+    setRight,
+    clearBoth,
+    undoClear,
+    cleared,
+    handleFormatBoth,
+    handleMinifyBoth,
+    swap,
+    dropFile,
+  } = useCompareInputs(showToast);
+
   const leftEditorRef = useRef<JsonEditorRef>(null);
   const rightEditorRef = useRef<JsonEditorRef>(null);
   const tableRef = useRef<DiffTableNavApi>(null);
 
   const compareOptions = state.options;
 
-  const { status, result, error, workerUnavailable, compute } = useJsonDiff(
+  const { status, result, error, compute } = useJsonDiff(
     state.leftJson,
     state.rightJson,
-    leftValid,
-    rightValid,
+    leftValid && !state.leftTruncated,
+    rightValid && !state.rightTruncated,
     { compareOptions }
   );
 
@@ -101,141 +119,6 @@ const JsonCompareTab: React.FC = () => {
   const handleNextDiff = useCallback(() => tableRef.current?.step(1), []);
   const handlePrevDiff = useCallback(() => tableRef.current?.step(-1), []);
 
-  // ---------- text actions ----------
-  const formatJson = (s: string): string => {
-    try {
-      return JSON.stringify(JSON.parse(s), null, 2);
-    } catch {
-      return s;
-    }
-  };
-  const minifyJson = (s: string): string => {
-    try {
-      return JSON.stringify(JSON.parse(s));
-    } catch {
-      return s;
-    }
-  };
-
-  const setLeft = (v: string) =>
-    setState((s) => ({ ...s, leftJson: v, leftTruncated: false }));
-  const setRight = (v: string) =>
-    setState((s) => ({ ...s, rightJson: v, rightTruncated: false }));
-
-  // Allow other parts of the app (e.g. the response panel "Compare with"
-  // dropdown) to push two payloads into this tab. Listens for a custom
-  // `json-compare-load` CustomEvent with `{ left, right, leftLabel?, rightLabel? }`.
-  // Also drains `window.__pendingJsonComparePayload` on mount so a payload
-  // queued before this lazy-loaded tab mounted is not lost.
-  //
-  // Persisted UI state hydrates asynchronously (useComparePersistence) and
-  // would otherwise overwrite freshly-pushed JSON. To fix "Compare shows old
-  // data", incoming payloads are stashed and applied only once `loaded` is
-  // true — so the JSON we were asked to compare always wins over the restored
-  // session state (and any queued payload survives the async hydration).
-  const pendingComparePayloadRef = useRef<{
-    left: string;
-    right: string;
-    leftLabel?: string;
-    rightLabel?: string;
-  } | null>(null);
-  const loadedRef = useRef(false);
-  useEffect(() => {
-    loadedRef.current = loaded;
-  }, [loaded]);
-
-  const applyComparePayload = useCallback(
-    (p: {
-      left: string;
-      right: string;
-      leftLabel?: string;
-      rightLabel?: string;
-    }): void => {
-      setState((s) => ({
-        ...s,
-        leftJson: formatJson(p.left),
-        rightJson: formatJson(p.right),
-        leftTruncated: false,
-        rightTruncated: false,
-        leftLabel: p.leftLabel || s.leftLabel,
-        rightLabel: p.rightLabel || s.rightLabel,
-      }));
-    },
-    []
-  );
-
-  useEffect(() => {
-    const normalizeDetail = (
-      detail: Record<string, unknown>
-    ): {
-      left: string;
-      right: string;
-      leftLabel?: string;
-      rightLabel?: string;
-    } => ({
-      left: typeof detail.left === 'string' ? detail.left : '',
-      right: typeof detail.right === 'string' ? detail.right : '',
-      leftLabel:
-        typeof detail.leftLabel === 'string' ? detail.leftLabel : undefined,
-      rightLabel:
-        typeof detail.rightLabel === 'string' ? detail.rightLabel : undefined,
-    });
-
-    const handler = (e: Event): void => {
-      const payload = normalizeDetail(
-        ((e as CustomEvent).detail || {}) as Record<string, unknown>
-      );
-      pendingComparePayloadRef.current = payload;
-      // Apply immediately if state is already hydrated; otherwise the effect
-      // below flushes the stashed payload once hydration completes.
-      if (loadedRef.current) {
-        applyComparePayload(payload);
-        pendingComparePayloadRef.current = null;
-      }
-    };
-    document.addEventListener('json-compare-load', handler);
-
-    // Drain any payload queued (via the window buffer) before this lazily
-    // mounted tab existed to receive the event.
-    const w = window as unknown as Record<string, unknown>;
-    const queued = w.__pendingJsonComparePayload;
-    if (queued && typeof queued === 'object') {
-      pendingComparePayloadRef.current = normalizeDetail(
-        queued as Record<string, unknown>
-      );
-      delete w.__pendingJsonComparePayload;
-    }
-
-    return () => document.removeEventListener('json-compare-load', handler);
-  }, [applyComparePayload]);
-
-  // Flush a queued payload once persistence hydration finishes so the async
-  // load can't clobber the JSON we were asked to compare.
-  useEffect(() => {
-    if (loaded && pendingComparePayloadRef.current) {
-      applyComparePayload(pendingComparePayloadRef.current);
-      pendingComparePayloadRef.current = null;
-    }
-  }, [loaded, applyComparePayload]);
-
-  const handleFormatBoth = () => {
-    setState((s) => ({
-      ...s,
-      leftJson: formatJson(s.leftJson),
-      rightJson: formatJson(s.rightJson),
-      leftTruncated: false,
-      rightTruncated: false,
-    }));
-  };
-  const handleMinifyBoth = () => {
-    setState((s) => ({
-      ...s,
-      leftJson: minifyJson(s.leftJson),
-      rightJson: minifyJson(s.rightJson),
-      leftTruncated: false,
-      rightTruncated: false,
-    }));
-  };
   const handleSortKeysToggle = () => {
     setState((s) => ({
       ...s,
@@ -245,12 +128,14 @@ const JsonCompareTab: React.FC = () => {
 
   useCompareShortcuts({
     onCompare: compute,
+    onUndoClear: cleared ? undoClear : undefined,
     onNextDiff: handleNextDiff,
     onPrevDiff: handlePrevDiff,
     onFormatBoth: handleFormatBoth,
   });
 
   // ---------- export ----------
+  useEffect(() => setExportMenu(null), [result]);
   const openExportMenu = useCallback((e: React.MouseEvent) => {
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const vertical =
@@ -258,11 +143,6 @@ const JsonCompareTab: React.FC = () => {
         ? { top: rect.top }
         : { bottom: window.innerHeight - rect.bottom };
     setExportMenu({ x: rect.right + 6, ...vertical });
-  }, []);
-
-  const showToast = useCallback((msg: string) => {
-    setExportToast(msg);
-    setTimeout(() => setExportToast(null), 2200);
   }, []);
 
   const buildExportPayload = useCallback(
@@ -335,24 +215,6 @@ const JsonCompareTab: React.FC = () => {
     };
   }, [exportMenu]);
 
-  // ---------- file drop ----------
-  const readFile = (f: File): Promise<string> =>
-    new Promise((resolve, reject) => {
-      const r = new FileReader();
-      r.onload = () => resolve(String(r.result || ''));
-      r.onerror = () => reject(r.error);
-      r.readAsText(f);
-    });
-
-  const onDropLeft = useCallback(async (f: File) => {
-    const text = await readFile(f);
-    setLeft(text);
-  }, []);
-  const onDropRight = useCallback(async (f: File) => {
-    const text = await readFile(f);
-    setRight(text);
-  }, []);
-
   function copySide(side: 'left' | 'right') {
     const text = side === 'left' ? state.leftJson : state.rightJson;
     void copyText(text).then((ok) =>
@@ -392,7 +254,7 @@ const JsonCompareTab: React.FC = () => {
 
   return (
     <div className="json-compare-container">
-      {exportMenu && (
+      {result && exportMenu && (
         <div
           className="export-menu"
           role="menu"
@@ -475,42 +337,21 @@ const JsonCompareTab: React.FC = () => {
                 label={state.leftLabel || 'Left'}
                 decorations={decorationsLeft}
                 onValidityChange={setLeftValid}
-                onDropFile={onDropLeft}
+                onDropFile={(file) => void dropFile('left', file)}
               />
             </div>
             <div className="compare-middle">
               <CompareHeader
                 total={totalDiffs}
                 stats={stats}
-                workerUnavailable={workerUnavailable}
                 truncated={!!(state.leftTruncated || state.rightTruncated)}
               />
 
               <CompareToolbar
                 options={compareOptions || {}}
                 onChange={(options) => setState((s) => ({ ...s, options }))}
-                onSwap={() =>
-                  setState((s) => ({
-                    ...s,
-                    leftJson: s.rightJson,
-                    rightJson: s.leftJson,
-                    leftLabel: s.rightLabel === 'Right' ? 'Left' : s.rightLabel,
-                    rightLabel: s.leftLabel === 'Left' ? 'Right' : s.leftLabel,
-                    leftTruncated: s.rightTruncated,
-                    rightTruncated: s.leftTruncated,
-                  }))
-                }
-                onClear={() =>
-                  setState((s) => ({
-                    ...s,
-                    leftJson: '',
-                    rightJson: '',
-                    leftLabel: 'Left',
-                    rightLabel: 'Right',
-                    leftTruncated: false,
-                    rightTruncated: false,
-                  }))
-                }
+                onSwap={swap}
+                onClear={clearBoth}
                 onFormatBoth={handleFormatBoth}
                 onMinifyBoth={handleMinifyBoth}
                 onSortKeysToggle={handleSortKeysToggle}
@@ -531,13 +372,25 @@ const JsonCompareTab: React.FC = () => {
                 label={state.rightLabel || 'Right'}
                 decorations={decorationsRight}
                 onValidityChange={setRightValid}
-                onDropFile={onDropRight}
+                onDropFile={(file) => void dropFile('right', file)}
               />
             </div>
           </>
         }
       >
-        {!leftValid || !rightValid ? (
+        {state.leftTruncated || state.rightTruncated ? (
+          <div className="empty-state empty-state--error">
+            <p>
+              Saved JSON is incomplete. Reload the original{' '}
+              {state.leftTruncated && state.rightTruncated
+                ? 'documents'
+                : state.leftTruncated
+                  ? 'left document'
+                  : 'right document'}{' '}
+              to compare.
+            </p>
+          </div>
+        ) : !leftValid || !rightValid ? (
           <div className="empty-state">
             <p>Fix JSON errors to see differences</p>
           </div>
@@ -548,6 +401,15 @@ const JsonCompareTab: React.FC = () => {
         ) : !state.leftJson.trim() || !state.rightJson.trim() ? (
           <div className="empty-state">
             <p>Enter JSON in both panes to see differences</p>
+            {cleared && (
+              <button
+                type="button"
+                className="compare-action-btn undo-clear"
+                onClick={undoClear}
+              >
+                Undo clear
+              </button>
+            )}
           </div>
         ) : !result ? (
           <div className="empty-state" role="status">

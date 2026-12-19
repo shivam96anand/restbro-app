@@ -4,7 +4,8 @@ import { bindFullscreenDialog } from './fullscreen-dialog';
  * second editor would double the work and memory for a large response. */
 export function expandResponsePanel(
   panel: HTMLElement,
-  onClose: () => void
+  onClose: () => void,
+  preserveScroll?: () => (() => void) | undefined
 ): () => void {
   const position = document.createComment('response panel');
   panel.before(position);
@@ -17,9 +18,13 @@ export function expandResponsePanel(
       </div>
     </div>`;
   document.body.appendChild(modal);
+  const restore = preserveScroll?.();
   modal.firstElementChild!.appendChild(panel);
+  restore?.();
   return bindFullscreenDialog(modal, () => {
+    const restore = preserveScroll?.();
     position.replaceWith(panel);
+    restore?.();
     onClose();
     panel
       .querySelector<HTMLElement>('#enlarge-btn')

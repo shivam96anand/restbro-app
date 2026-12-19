@@ -23,7 +23,8 @@ export function addVariableHighlighting(
   inputElement: HTMLInputElement,
   activeEnvironment: Environment | undefined,
   globals: { variables: Record<string, string> },
-  folderVars?: Record<string, string>
+  folderVars?: Record<string, string>,
+  requestVars?: Record<string, string>
 ): void {
   const compact =
     inputElement.id === 'request-url' || !!inputElement.closest('#auth-config');
@@ -40,7 +41,7 @@ export function addVariableHighlighting(
       `.variable-highlight-container[data-for="${highlightId}"]`
     );
     if (existing) {
-      existing.remove();
+      disposeHighlight(existing);
     }
     inputElement.classList.remove('has-variable-overlay');
     return;
@@ -129,6 +130,7 @@ export function addVariableHighlighting(
 
     // Store cleanup for these listeners too
     (container as any).__inputCleanup = () => {
+      window.removeEventListener('resize', updatePosition);
       inputElement.removeEventListener('focus', focusHandler);
       document.removeEventListener('click', clickHandler);
     };
@@ -163,7 +165,8 @@ export function addVariableHighlighting(
       variable.name,
       activeEnvironment,
       globals,
-      folderVars
+      folderVars,
+      requestVars
     );
     if (value === undefined) {
       varSpan.classList.add('undefined');
@@ -290,4 +293,24 @@ export function addVariableHighlighting(
 
   // Mark input so CSS can hide the native text while overlay is active
   inputElement.classList.add('has-variable-overlay');
+}
+
+function disposeHighlight(node: Element): void {
+  const overlay = node as Element & {
+    __scrollSyncCleanup?: () => void;
+    __inputCleanup?: () => void;
+  };
+  overlay.__scrollSyncCleanup?.();
+  overlay.__inputCleanup?.();
+  overlay.remove();
+}
+
+export function disposeVariableHighlights(parent: Element): void {
+  parent
+    .querySelectorAll('.variable-highlight-container')
+    .forEach(disposeHighlight);
+  parent
+    .querySelectorAll('.has-variable-overlay')
+    .forEach((input) => input.classList.remove('has-variable-overlay'));
+  removeGlobalTooltip();
 }

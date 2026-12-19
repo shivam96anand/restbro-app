@@ -1,3 +1,4 @@
+import { responseRate } from '../../../shared/loadtest-report';
 import { LoadTestHistoryEntry } from '../../../shared/types';
 import { iconHtml } from '../../utils/icons';
 
@@ -55,13 +56,13 @@ export class RunHistory {
           <table class="loadtest-history-table">
             <thead>
               <tr>
-                <th>When</th>
+                <th>When</th><th>Outcome</th>
                 <th>Target</th>
                 <th>Env</th>
                 <th class="num">RPM</th>
-                <th class="num">Duration</th>
-                <th class="num">Completed</th>
-                <th class="num">Success</th>
+                <th class="num">Elapsed</th>
+                <th class="num">Settled</th>
+                <th class="num">HTTP success</th>
                 <th class="num">Errors</th>
                 <th class="num">P95</th>
                 <th></th>
@@ -81,23 +82,19 @@ export class RunHistory {
   private renderRow(entry: LoadTestHistoryEntry): string {
     const summary = entry.summary;
     const when = new Date(entry.finishedAt).toLocaleString();
-    const successRate =
-      summary.completed > 0
-        ? ((summary.success / summary.completed) * 100).toFixed(0)
-        : '0';
     const errorClass = summary.error > 0 ? ' is-error' : '';
 
     return `
       <tr>
-        <td class="ht-when">${this.escapeHtml(when)}</td>
+        <td class="ht-when">${this.escapeHtml(when)}</td><td>${this.escapeHtml(summary.outcome ?? '—')}</td>
         <td class="ht-target" title="${this.escapeHtml(entry.targetLabel)}">${this.escapeHtml(entry.targetLabel)}</td>
         <td class="ht-env">${this.escapeHtml(entry.environmentName || '—')}</td>
         <td class="num">${entry.rpm.toLocaleString()}</td>
-        <td class="num">${this.formatDuration(entry.durationSec)}</td>
+        <td class="num">${this.formatDuration(summary.wallTimeMs / 1000)}</td>
         <td class="num">${summary.completed.toLocaleString()}</td>
-        <td class="num">${successRate}%</td>
+        <td class="num">${responseRate(summary)}</td>
         <td class="num${errorClass}">${summary.error.toLocaleString()}</td>
-        <td class="num">${summary.p95.toFixed(0)}ms</td>
+        <td class="num">${summary.responses === 0 ? '—' : summary.p95.toFixed(0) + 'ms'}</td>
         <td class="ht-actions">
           <button class="loadtest-history-view btn btn-secondary" data-id="${this.escapeHtml(entry.id)}" type="button">View</button>
         </td>
@@ -126,7 +123,7 @@ export class RunHistory {
   }
 
   private formatDuration(seconds: number): string {
-    if (seconds < 60) return `${Math.round(seconds)}s`;
+    if (seconds < 60) return `${seconds.toFixed(2)}s`;
     if (seconds < 3600) {
       const minutes = Math.floor(seconds / 60);
       const remaining = Math.round(seconds % 60);

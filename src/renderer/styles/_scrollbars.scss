@@ -4,9 +4,7 @@
 // (collections tree, request/response bodies, dialogs, raw response view,
 // JSON viewer, notepad chrome, …) shares one consistent, modern look.
 //
-// Electron 26 ships Chromium 116, where the standard `scrollbar-width` /
-// `scrollbar-color` properties are NOT yet honoured — so the custom look is
-// driven entirely by the `::-webkit-scrollbar` pseudo-elements below. The
+// The custom look uses the `::-webkit-scrollbar` pseudo-elements below. The
 // floating-thumb effect comes from a transparent border + `background-clip:
 // padding-box` (the padding shrinks the visible thumb inside the wider track).
 //

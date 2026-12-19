@@ -14,7 +14,7 @@ breaks the app. Follow the sequence below top-to-bottom, every time.
 1. Read [AGENTS.md](../../../AGENTS.md) — the non-negotiables.
 2. Find the **closest existing feature** and copy its shape. Restbro's value is
    consistency; a feature that looks/behaves unlike its neighbours is a defect.
-   - Full tab with sidebar + main pane → `src/renderer/components/CurlToolManager.ts`
+   - Full tab with sidebar + main pane → `src/renderer/components/CurlToolManager.ts` and `src/renderer/components/curl/`
    - Tab with sub-components → `src/renderer/components/mock-server/`
    - Modal/dialog → `src/renderer/components/settings/settings-modal.ts`
    - Main-process service → `src/main/modules/network-speed.ts`
@@ -51,7 +51,7 @@ Two edits, both mandatory:
 - Add a typed method under the matching `restbroAPI.<group>` object.
 
 Group names map 1:1 to channel namespaces: `store`, `request`, `collection`,
-`loadtest`, `oauth`, `files`, `import`, `collectionsState`, `jsonViewerState`,
+`loadtest`, `oauth`, `certificates`, `files`, `import`, `collectionsState`, `jsonViewerState`,
 `backups`, `system`, `menu`, `notepad`, `ai`, `mockServer`, `curl`, `update`,
 `network`. Reuse an existing group before inventing one.
 

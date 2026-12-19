@@ -72,6 +72,31 @@ describe('native cURL execution', () => {
     });
     expect(cancelCurl('native')).toBe(false);
   });
+  it('explains native argument size limits without disclosing an argument', async () => {
+    const child = childProcess();
+    const pending = executeCurl({
+      id: 'too-long',
+      rawCommand: "curl 'https://example.test' -d private",
+    });
+    await untilStarted();
+    child.emit(
+      'error',
+      Object.assign(new Error('E2BIG private'), { code: 'E2BIG' })
+    );
+    const result = await pending;
+    expect(result.error).toMatch(/size limit/);
+    expect(result.error).not.toContain('private');
+    expect(rm).toHaveBeenCalled();
+  });
+  it('omits inferred metadata for malformed commands', async () => {
+    const result = await executeCurl({
+      id: 'invalid',
+      rawCommand: "curl 'unclosed",
+    });
+    expect(result.parsed).toBeUndefined();
+    expect(result.statusText).toBe('Blocked');
+    expect(spawn).not.toHaveBeenCalled();
+  });
   it('returns a helpful missing-curl error without leaking argv', async () => {
     const child = childProcess();
     const pending = executeCurl({

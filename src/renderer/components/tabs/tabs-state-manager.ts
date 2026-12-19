@@ -163,9 +163,9 @@ export class TabsStateManager {
       } else {
         this.activeTabId = undefined;
       }
+      this.onNotifyTabChange();
     }
 
-    this.onNotifyTabChange();
     this.saveState();
   }
 
@@ -403,9 +403,9 @@ export class TabsStateManager {
       } else {
         this.activeTabId = undefined;
       }
+      this.onNotifyTabChange();
     }
 
-    this.onNotifyTabChange();
     this.saveState();
   }
 

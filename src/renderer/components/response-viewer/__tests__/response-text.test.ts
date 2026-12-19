@@ -46,3 +46,25 @@ describe('response text', () => {
     expect(doc.match(0).offset).toBe(-1);
   });
 });
+
+it('searches Pretty offsets and mixed-length regex matches without changing subsequent Raw lookups', () => {
+  const text = '{"label":"Token tokenize token", "ids":[123,45678]}';
+  const doc = new ResponseTextDocument(text);
+  const pretty = doc.pretty()!;
+  expect(doc.search('token', { pretty: true, wholeWord: true }).total).toBe(2);
+  expect(
+    doc.search('token', { pretty: true, wholeWord: true, caseSensitive: true })
+  ).toMatchObject({ total: 1, offset: pretty.lastIndexOf('token') });
+  expect(doc.search('[0-9]+', { pretty: true, regex: true })).toMatchObject({
+    total: 2,
+    length: 3,
+    offset: pretty.indexOf('123'),
+  });
+  expect(doc.match(-1)).toMatchObject({
+    length: 5,
+    offset: pretty.indexOf('45678'),
+  });
+  expect(doc.search('(', { regex: true }).total).toBe(0);
+  expect(doc.search('^', { regex: true }).total).toBe(0);
+  expect(doc.search('45678').offset).toBe(text.indexOf('45678'));
+});

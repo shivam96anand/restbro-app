@@ -75,11 +75,13 @@ export function resolveVariable(
   variableName: string,
   activeEnvironment: Environment | undefined,
   globals: Globals,
-  folderVars?: Record<string, string>
+  folderVars?: Record<string, string>,
+  requestVars?: Record<string, string>
 ): { value: string | undefined; source: string; secret?: boolean } {
   const parsed = parseVariableReference(variableName);
   if (!parsed) return { value: undefined, source: 'Not defined' };
   const { source, value } = lookupVariable(parsed.name, parsed.scope, {
+    requestVars,
     envVars: activeEnvironment?.variables,
     folderVars,
     globalVars: globals.variables,
@@ -98,6 +100,7 @@ export function resolveVariable(
         ? `Environment: ${activeEnvironment.name}`
         : 'Active environment',
     };
+  if (source === 'request') return { value, source: 'Request variables' };
   if (source === 'folder') return { value, source: 'Folder variables' };
   if (source === 'global')
     return {

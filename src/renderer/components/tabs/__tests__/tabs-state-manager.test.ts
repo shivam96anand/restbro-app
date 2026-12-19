@@ -644,8 +644,13 @@ describe('TabsStateManager', () => {
       const tabs = tsm.getTabs();
       const activeId = tsm.getActiveTabId();
       // Close the first (non-active) tab
+      const before = notifyCalls;
       tsm.closeTab(tabs[0].id);
       expect(tsm.getActiveTabId()).toBe(activeId);
+      expect(notifyCalls).toBe(before);
+      const saved = dispatched[dispatched.length - 1];
+      expect(saved.type).toBe('tabs-changed');
+      expect(saved.detail.tabs).toHaveLength(1);
     });
   });
 

@@ -7,7 +7,7 @@ export function tokenizeCurl(raw: string, stopAtOperator = false): string[] {
   let token = '';
   let started = false;
   let quote = '';
-  const flush = () => {
+  const flush = (): void => {
     if (started) tokens.push(token);
     token = '';
     started = false;

@@ -5,12 +5,16 @@ import {
 } from '../environments/environment-tokens';
 import { cloneApiRequest } from '../../../shared/clone-request';
 import { publishAuthUpdate } from './request-auth-update';
-import { ApiRequest, RequestMode } from '../../../shared/types';
+import { ApiRequest, ApiResponse, RequestMode } from '../../../shared/types';
 import { RequestEditorsManager } from './request-editors-manager';
 import { UIHelpers } from './UIHelpers';
-import { buildCurlCommand } from './curl-builder';
+import { buildCurlCommand, CurlPreviewError } from './curl-builder';
 import { resolveRequestVariables } from './request-variable-resolver';
 import { OAuthTokenManager } from './oauth-token-manager';
+import {
+  developmentSendButton,
+  SEND_WITHOUT_VERIFICATION_ONCE,
+} from './send-options-manager';
 import {
   generateCodeSnippet,
   CODE_LANGUAGES,
@@ -28,6 +32,8 @@ import {
   snippetContainsCredentials,
 } from '../../../shared/redact-snippet';
 
+type SendIntent = 'verified' | 'without-verification-once';
+
 export class RequestDataManager {
   private currentRequest: ApiRequest | null = null;
   private onShowError: (message: string) => void;
@@ -39,6 +45,7 @@ export class RequestDataManager {
   private uiHelpers = new UIHelpers();
   private curlPreviewUpdateTimeout?: number;
   private curlPreviewRenderToken = 0;
+  private shareableCurl = '';
   private codePreviewUpdateTimeout?: number;
   private codePreviewRenderToken = 0;
   private selectedCodeLanguage: CodeLanguage | 'curl' = 'curl';
@@ -67,6 +74,18 @@ export class RequestDataManager {
     if (sendBtn) {
       sendBtn.addEventListener('click', async () => {
         await this.sendRequest();
+      });
+      sendBtn.addEventListener(SEND_WITHOUT_VERIFICATION_ONCE, (event) => {
+        const requestId = (event as CustomEvent<{ requestId: string }>).detail
+          ?.requestId;
+        if (
+          !requestId ||
+          this.currentRequest?.id !== requestId ||
+          developmentSendButton() !== sendBtn ||
+          sendBtn.matches(':disabled')
+        )
+          return;
+        void this.sendRequest('without-verification-once');
       });
     }
 
@@ -141,8 +160,17 @@ export class RequestDataManager {
           this.uiHelpers.showToast('No command to copy');
           return;
         }
-        await navigator.clipboard.writeText(redactSnippetCredentials(text));
-        this.uiHelpers.showToast('Copied with credentials redacted');
+        const safe =
+          this.selectedCodeLanguage === 'curl'
+            ? this.shareableCurl
+            : redactSnippetCredentials(text);
+        if (!safe) return;
+        try {
+          await navigator.clipboard.writeText(safe);
+          this.uiHelpers.showToast('Copied with credentials redacted');
+        } catch {
+          this.uiHelpers.showToast('Failed to copy command');
+        }
       });
     }
 
@@ -233,6 +261,11 @@ export class RequestDataManager {
   }
 
   setCurrentRequest(request: ApiRequest | null): void {
+    // Old saves and imported requests cannot opt in to a one-time exception.
+    if (request && 'allowInsecureTls' in request) {
+      request = { ...request };
+      delete request.allowInsecureTls;
+    }
     this.currentRequest = request;
     this.scheduleUnifiedPreviewUpdate();
   }
@@ -266,8 +299,7 @@ export class RequestDataManager {
   updateCurrentRequest(updates: Partial<ApiRequest>): void {
     if (!this.currentRequest) return;
 
-    this.currentRequest = { ...this.currentRequest, ...updates };
-    this.scheduleUnifiedPreviewUpdate();
+    this.setCurrentRequest({ ...this.currentRequest, ...updates });
 
     const event = new CustomEvent('request-updated', {
       detail: { request: this.currentRequest, requestMode: this.requestMode },
@@ -356,7 +388,11 @@ export class RequestDataManager {
   /** Warn before the user copies a snippet that carries a live credential. */
   private refreshCredentialWarning(): void {
     const snippet = this.getCurlOutputElement()?.value ?? '';
-    const hasCredentials = snippetContainsCredentials(snippet);
+    if (!snippet) this.shareableCurl = '';
+    const hasCredentials =
+      this.selectedCodeLanguage === 'curl'
+        ? !!this.shareableCurl && snippet !== this.shareableCurl
+        : snippetContainsCredentials(snippet);
     const warning = document.getElementById('curl-credential-warning');
     const redactedBtn = document.getElementById('copy-curl-redacted');
     if (warning) warning.style.display = hasCredentials ? '' : 'none';
@@ -381,7 +417,9 @@ export class RequestDataManager {
     };
   }
 
-  private async buildCurlForCurrentRequest(): Promise<string | null> {
+  private async buildCurlForCurrentRequest(
+    onResolved?: (request: ApiRequest) => void
+  ): Promise<string | null> {
     if (!this.currentRequest) {
       return null;
     }
@@ -392,7 +430,9 @@ export class RequestDataManager {
 
     const requestSnapshot = this.cloneRequestForCurl(this.currentRequest);
     const resolvedRequest = await resolveRequestVariables(requestSnapshot);
-    return buildCurlCommand(resolvedRequest);
+    const command = buildCurlCommand(resolvedRequest);
+    onResolved?.(resolvedRequest);
+    return command;
   }
 
   private async renderCurlPreview(): Promise<void> {
@@ -407,12 +447,21 @@ export class RequestDataManager {
     const renderToken = ++this.curlPreviewRenderToken;
 
     try {
-      const curlCommand = await this.buildCurlForCurrentRequest();
+      let safe = '';
+      const curlCommand = await this.buildCurlForCurrentRequest((request) => {
+        if (renderToken === this.curlPreviewRenderToken)
+          safe = buildCurlCommand(request, true);
+      });
       if (renderToken !== this.curlPreviewRenderToken) return;
+      this.shareableCurl = safe;
+      curlOutput.placeholder = '';
       curlOutput.value = curlCommand || '';
     } catch (error) {
       if (renderToken !== this.curlPreviewRenderToken) return;
-      console.error('Failed to render cURL preview:', error);
+      curlOutput.placeholder =
+        error instanceof CurlPreviewError
+          ? error.message
+          : 'Could not generate a cURL command.';
       curlOutput.value = '';
     }
   }
@@ -463,6 +512,28 @@ export class RequestDataManager {
     }
   }
 
+  private async currentCurl(): Promise<{
+    curlCommand: string;
+    sensitiveKey?: string;
+  } | null> {
+    try {
+      let sensitiveKey: string | undefined;
+      const curlCommand = await this.buildCurlForCurrentRequest((request) => {
+        if (request.auth?.type === 'api-key')
+          sensitiveKey = request.auth.config.key;
+      });
+      if (curlCommand) return { curlCommand, sensitiveKey };
+      this.uiHelpers.showToast('Request URL is empty');
+    } catch (error) {
+      this.uiHelpers.showToast(
+        error instanceof CurlPreviewError
+          ? error.message
+          : 'Could not generate a cURL command.'
+      );
+    }
+    return null;
+  }
+
   private async copyCurlFromTab(): Promise<void> {
     if (!this.currentRequest) {
       this.uiHelpers.showToast('No request to copy');
@@ -470,16 +541,12 @@ export class RequestDataManager {
     }
 
     // Always freshly resolve variables to ensure copied curl has current values
-    const curlCommand = (await this.buildCurlForCurrentRequest()) || '';
-
-    if (!curlCommand) {
-      this.uiHelpers.showToast('Request URL is empty');
-      return;
-    }
+    const detail = await this.currentCurl();
+    if (!detail) return;
 
     try {
       if (navigator.clipboard) {
-        await navigator.clipboard.writeText(curlCommand);
+        await navigator.clipboard.writeText(detail.curlCommand);
       }
       this.uiHelpers.showToast('cURL copied to clipboard');
     } catch (error) {
@@ -496,19 +563,13 @@ export class RequestDataManager {
 
     // Always freshly resolve variables to ensure the curl command is up-to-date
     // with the current active environment and folder variables.
-    const curlCommand = (await this.buildCurlForCurrentRequest()) || '';
+    const detail = await this.currentCurl();
+    if (!detail) return;
 
-    if (!curlCommand) {
-      this.uiHelpers.showToast('Request URL is empty');
-      return;
-    }
-
-    document.dispatchEvent(
-      new CustomEvent('open-in-curl-tool', { detail: { curlCommand } })
-    );
+    document.dispatchEvent(new CustomEvent('open-in-curl-tool', { detail }));
   }
 
-  private async sendRequest(): Promise<void> {
+  private async sendRequest(intent: SendIntent = 'verified'): Promise<void> {
     if (!this.currentRequest) return;
     this.beforeSend?.(this.currentRequest);
     if (!this.isCurrentRequestValid) {
@@ -521,6 +582,7 @@ export class RequestDataManager {
     // Capture request at send time — tab switches must not change what we're sending
     const sendingEnvironmentVersion = getEnvironmentVersion();
     const sendingRequest = cloneApiRequest(this.currentRequest);
+    delete sendingRequest.allowInsecureTls;
     if (this.requestMode === 'soap') {
       sendingRequest.method = 'POST';
     }
@@ -542,7 +604,7 @@ export class RequestDataManager {
     document.dispatchEvent(sendingEvent);
 
     try {
-      const response = await this.sendRequestWithAuth(sendingRequest, false);
+      const response = await this.sendRequestWithAuth(sendingRequest, intent);
 
       if (this.cancelledRequestIds.has(requestId)) {
         this.emitCancellationEvent(requestId);
@@ -592,8 +654,8 @@ export class RequestDataManager {
 
   private async sendRequestWithAuth(
     request: ApiRequest,
-    isRetry: boolean
-  ): Promise<any> {
+    attempt: SendIntent | 'retry'
+  ): Promise<ApiResponse> {
     const environmentVersion = getEnvironmentVersion();
     let requestToSend = { ...request };
 
@@ -604,7 +666,10 @@ export class RequestDataManager {
     };
     // A retry already carries the replacement token: acquire exactly once.
     assertNotCancelled();
-    if (!isRetry && this.oauthTokenManager?.canManageToken(requestToSend)) {
+    if (
+      attempt !== 'retry' &&
+      this.oauthTokenManager?.canManageToken(requestToSend)
+    ) {
       requestToSend = await this.oauthTokenManager.ensureValidToken(
         requestToSend,
         false,
@@ -614,13 +679,21 @@ export class RequestDataManager {
     assertNotCancelled();
     // Keep the send snapshot and its history aligned with the token actually used.
     request.auth = requestToSend.auth;
+    // Only the final IPC copy asks for confirmation. The editor, history and
+    // token exchange stay verified, and this send cannot enter either retry path.
+    if (attempt === 'without-verification-once') {
+      return window.restbro.request.send({
+        ...requestToSend,
+        allowInsecureTls: true,
+      });
+    }
     let response;
     try {
       response = await window.restbro.request.send(requestToSend);
     } catch (error) {
       assertNotCancelled();
       if (
-        isRetry ||
+        attempt === 'retry' ||
         !this.oauthTokenManager?.canManageToken(requestToSend) ||
         !this.oauthTokenManager.isAuthError((error as Error).message || '')
       )
@@ -633,7 +706,7 @@ export class RequestDataManager {
     }
     if (
       response.status === 401 &&
-      !isRetry &&
+      attempt !== 'retry' &&
       this.oauthTokenManager?.canManageToken(requestToSend)
     ) {
       assertNotCancelled();
@@ -650,7 +723,7 @@ export class RequestDataManager {
     request: ApiRequest,
     sent: ApiRequest,
     assertNotCancelled: () => void
-  ): Promise<any> {
+  ): Promise<ApiResponse> {
     const fresh = await this.oauthTokenManager!.forceRefresh(
       sent,
       assertNotCancelled
@@ -658,7 +731,7 @@ export class RequestDataManager {
     assertNotCancelled();
     if (!fresh) throw new Error('Failed to obtain a replacement OAuth token.');
     request.auth = fresh.auth;
-    return this.sendRequestWithAuth(fresh, true);
+    return this.sendRequestWithAuth(fresh, 'retry');
   }
 
   private async cancelRequest(): Promise<void> {

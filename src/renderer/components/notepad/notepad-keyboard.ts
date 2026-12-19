@@ -38,7 +38,11 @@ export function createKeyboardHandler(
   callbacks: KeyboardHandlerCallbacks
 ): KeyboardHandler {
   return (event: KeyboardEvent) => {
-    if (!isNotepadActive()) return;
+    if (
+      !isNotepadActive() ||
+      document.querySelector('#notepad-dirty-modal:not(.hidden)')
+    )
+      return;
     const key = event.key.toLowerCase();
 
     if (key === 'tab' && event.ctrlKey) {

@@ -16,11 +16,11 @@ npm test -- run     # vitest single run (what CI runs)
 ```
 
 CI (`.github/workflows/ci.yml`) runs `npm ci → lint → build → test -- run` on
-macOS / Node 20. Run them locally first; do not hand back failing work.
+macOS / Node 24. Run them locally first; do not hand back failing work.
 
-`npm run build:main` also packages the build Node runtime's public Mozilla CA
-snapshot into `dist/main/main/modules/public-roots.pem`. Use a current Node
-patch release for builds. Running only `tsc` skips that asset.
+The pinned Electron runtime supplies the public CA snapshot. Run the local
+HTTPS and proxy tests with OpenSSL on PATH and loopback listeners available.
+Verify a fresh app launch with the real runtime after any Electron upgrade.
 
 Useful variants: `npm run lint -- --fix`, `npm run format`,
 `npx vitest run <path>` for a focused file, `npm run test:coverage`.
@@ -64,7 +64,7 @@ methods). Regression tests should encode the bug, not the implementation.
 Thresholds are 80% statements/branches/functions/lines over an **explicit
 include list** in [vitest.config.ts](../../../vitest.config.ts). New
 pure-logic renderer files under `components/` are not covered automatically —
-add the path to `coverage.include` when you add a testable module. The response viewer’s raw-text layout, viewport coloring, and text-processing helpers are included, along with saved Pretty views and source-specific variable suggestions and the display of environment references in the URL bar and Auth fields.
+add the path to `coverage.include` when you add a testable module. The response viewer’s raw-text layout, viewport coloring, and text-processing helpers are included, along with the large Pretty JSON layout, saved Pretty views and source-specific variable suggestions and the display of environment references in the URL bar and Auth fields.
 
 ## 3. Live UI verification (CDP harness)
 
@@ -133,3 +133,19 @@ Update this file in the same PR when you change the `scripts` block in
 allow-list, thresholds), `.github/workflows/ci.yml`, or
 `src/__mocks__/electron.ts`. Add any newly discovered CDP gotcha to §3 so the
 next agent doesn't rediscover it.
+
+### cURL desktop replay
+
+Run `node docs/qa/curl-replay.cjs --check` after the production build. It
+creates a disposable profile, captures clipboard writes in memory, and checks
+loopback requests against the native cURL executable. Run separately from
+CPU-heavy tasks for comparable UI timer measurements.
+
+### Notepad desktop replay
+
+After a production build, run `node docs/qa/notepad-replay.cjs --check` in a
+GUI session with loopback available. Run separately from CPU-heavy jobs to
+measure the large JSON handoff. The replay creates a disposable profile and
+redirects the native file pickers to temporary files. Use CDP
+`Input.dispatchDragEvent` for the drop check. Synthetic DOM events lack the
+trusted file backing required by the isolated preload.

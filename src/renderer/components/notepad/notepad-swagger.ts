@@ -14,7 +14,11 @@ interface SwaggerSpec {
   [key: string]: unknown;
 }
 
-let latestRenderId = 0;
+const activeRenders = new WeakMap<HTMLElement, symbol>();
+
+export function cancelSwagger(container: HTMLElement): void {
+  activeRenders.delete(container);
+}
 
 /**
  * Parse YAML or JSON content to a Swagger spec object.
@@ -44,19 +48,19 @@ function parseSwaggerContent(content: string): SwaggerSpec | null {
       (doc) => doc && typeof doc === 'object' && !Array.isArray(doc)
     );
     if (spec) return spec as SwaggerSpec;
-  } catch (err) {
-    // Surface YAML parse errors so users can diagnose failures with large specs.
-    console.warn(
-      '[Swagger Preview] YAML parse error:',
-      err instanceof Error ? err.message : err
-    );
+  } catch {
+    // YAML errors can contain the source line, including credentials.
+    return null;
   }
 
   return null;
 }
 
 function renderSwaggerError(container: HTMLElement, message: string): void {
-  container.innerHTML = `<pre class="swagger-error">${message}</pre>`;
+  const pre = document.createElement('pre');
+  pre.className = 'swagger-error';
+  pre.textContent = message;
+  container.replaceChildren(pre);
 }
 
 /**
@@ -81,7 +85,8 @@ export async function renderSwagger(
   source: string,
   container: HTMLElement
 ): Promise<void> {
-  const renderId = ++latestRenderId;
+  const renderId = Symbol();
+  activeRenders.set(container, renderId);
   container.innerHTML = '';
 
   const spec = parseSwaggerContent(source);
@@ -89,7 +94,7 @@ export async function renderSwagger(
     renderSwaggerError(
       container,
       source.trim()
-        ? 'Could not parse this file as YAML or JSON — check the syntax (DevTools console has the parser message).'
+        ? 'Could not parse this file as YAML or JSON — check the syntax.'
         : 'Nothing to preview yet.'
     );
     return;
@@ -121,7 +126,7 @@ export async function renderSwagger(
     };
   }
 
-  if (renderId !== latestRenderId) {
+  if (renderId !== activeRenders.get(container)) {
     return;
   }
 
@@ -139,7 +144,7 @@ export async function renderSwagger(
 
   // Once the iframe document is ready, post the spec so SwaggerUI can render.
   iframe.addEventListener('load', () => {
-    if (renderId !== latestRenderId) {
+    if (renderId !== activeRenders.get(container)) {
       return;
     }
 

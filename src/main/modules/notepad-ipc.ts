@@ -2,14 +2,16 @@
  * Notepad IPC handlers — file open/save/read/reveal + OS file-association support.
  *
  * Security:
- * - Validates payload sizes to prevent OOM (MAX_CONTENT_BYTES).
- * - Sanitises caller-supplied default file names with path.basename to prevent
- *   directory traversal in the save dialog default path.
+ * - Uses the approved file list for reads and the dedicated save handler for writes.
  * - Returns structured `{ ok, code, error }` results so the renderer can show
  *   actionable toasts instead of the generic "save failed".
  */
 import { ipcMain, dialog, shell, clipboard } from 'electron';
-import { writeFile } from 'fs/promises';
+import { saveNote } from './notepad-file-save';
+import type {
+  NotepadSaveRequest,
+  NotepadFileResult,
+} from '../../shared/notepad';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { IPC_CHANNELS } from '../../shared/ipc';
@@ -25,22 +27,18 @@ const MAX_CONTENT_BYTES = 50 * 1024 * 1024;
 // A text editor must not grey out scripts, extensionless files, or unknown types.
 const FILE_FILTERS = [{ name: 'All Files', extensions: ['*'] }];
 
-function err(code: string, message: string) {
+function err(code: string, message: string): NotepadFileResult {
   return { ok: false, canceled: false, code, error: message } as const;
-}
-
-function safeDefaultName(name: string | undefined): string {
-  const fallback = 'Untitled.txt';
-  if (!name || typeof name !== 'string') return fallback;
-  const base = path.basename(name).trim();
-  return base || fallback;
 }
 
 /** OS file requests stay queued until Notepad asks for them. */
 const pendingFiles: string[] = [];
 
 /** Track outstanding "before-quit" requests so renderer can answer. */
-const quitDecisionResolvers = new Map<string, (canQuit: boolean) => void>();
+const quitDecisionResolvers = new Map<
+  string,
+  { resolve: (ok: boolean) => void; pending: () => void }
+>();
 
 export const notepadIpc = {
   /**
@@ -66,21 +64,35 @@ export const notepadIpc = {
 
   /**
    * Ask the renderer (over IPC) whether it's safe to quit.
-   * Returns `true` if the renderer says ok or fails to respond within timeout.
+   * A timeout must never grant permission to discard edits. Once a dialog is open the user decides when to finish.
    */
   requestQuitDecision(timeoutMs = 10_000): Promise<boolean> {
     const win = windowManager.getMainWindow();
     if (!win || win.isDestroyed()) return Promise.resolve(true);
     return new Promise((resolve) => {
       const id = randomUUID();
-      const timer = setTimeout(() => {
-        quitDecisionResolvers.delete(id);
-        resolve(true);
-      }, timeoutMs);
-      quitDecisionResolvers.set(id, (canQuit) => {
+      const sender = win.webContents;
+      const lost = (): void => finish(false);
+      const navigation = (
+        event: Electron.WebContentsDidStartNavigationEventParams
+      ): void => {
+        if (event.isMainFrame && !event.isSameDocument) lost();
+      };
+      const timer = setTimeout(lost, timeoutMs);
+      const finish = (canQuit: boolean): void => {
         clearTimeout(timer);
+        sender.removeListener('destroyed', lost);
+        sender.removeListener('render-process-gone', lost);
+        sender.removeListener('did-start-navigation', navigation);
         quitDecisionResolvers.delete(id);
         resolve(canQuit);
+      };
+      sender.once('destroyed', lost);
+      sender.once('render-process-gone', lost);
+      sender.on('did-start-navigation', navigation);
+      quitDecisionResolvers.set(id, {
+        resolve: finish,
+        pending: () => clearTimeout(timer),
       });
       win.webContents.send(IPC_CHANNELS.NOTEPAD_BEFORE_QUIT, id);
     });
@@ -112,61 +124,25 @@ export const notepadIpc = {
 
     ipcMain.handle(
       IPC_CHANNELS.NOTEPAD_SAVE_FILE,
-      async (
-        _,
-        args: { filePath?: string; content: string; defaultName?: string }
-      ) => {
-        if (!args || typeof args !== 'object') {
-          return err('INVALID_ARGS', 'Invalid save payload');
-        }
-        const { filePath, content, defaultName } = args;
-        if (typeof content !== 'string') {
-          return err('INVALID_ARGS', 'File content must be a string');
-        }
-        if (Buffer.byteLength(content, 'utf-8') > MAX_CONTENT_BYTES) {
-          return err(
-            'TOO_LARGE',
-            `File exceeds ${Math.round(MAX_CONTENT_BYTES / (1024 * 1024))} MB limit`
-          );
-        }
-        if (filePath && typeof filePath !== 'string') {
-          return err('INVALID_ARGS', 'filePath must be a string');
-        }
-
-        try {
-          let targetPath = filePath;
-          if (targetPath) {
-            if (!approvedPaths.hasFile(targetPath)) {
-              return err('ACCESS_DENIED', FILE_ACCESS_DENIED_MESSAGE);
-            }
-          } else {
-            const result = await dialog.showSaveDialog({
-              defaultPath: safeDefaultName(defaultName),
-              filters: FILE_FILTERS,
-            });
-            if (result.canceled || !result.filePath) {
-              return { ok: false, canceled: true } as const;
-            }
-            targetPath = result.filePath;
-            // Approve so later Cmd+S saves to the same file don't re-prompt.
-            approvedPaths.approveFile(targetPath);
-          }
-          await writeFile(targetPath, content, 'utf-8');
-          return { ok: true, canceled: false, filePath: targetPath } as const;
-        } catch (e) {
-          const message =
-            e instanceof Error ? e.message : 'Failed to save file';
-          const code =
-            (e as NodeJS.ErrnoException)?.code === 'EACCES'
-              ? 'PERMISSION_DENIED'
-              : (e as NodeJS.ErrnoException)?.code === 'ENOSPC'
-                ? 'DISK_FULL'
-                : (e as NodeJS.ErrnoException)?.code === 'EROFS'
-                  ? 'READ_ONLY_FS'
-                  : 'SAVE_FAILED';
-          return err(code, message);
-        }
-      }
+      (_, args: NotepadSaveRequest) => saveNote(args)
+    );
+    // This channel is used exclusively by the isolated preload's trusted drop listener.
+    ipcMain.handle(IPC_CHANNELS.NOTEPAD_DROP, (event, paths: unknown) => {
+      if (
+        event.sender !== windowManager.getMainWindow()?.webContents ||
+        event.senderFrame !== event.sender.mainFrame ||
+        !Array.isArray(paths)
+      )
+        return [];
+      const approved = paths.filter(
+        (value): value is string =>
+          typeof value === 'string' && path.isAbsolute(value)
+      );
+      approved.forEach((file) => approvedPaths.approveFile(file));
+      return approved;
+    });
+    ipcMain.on(IPC_CHANNELS.NOTEPAD_QUIT_PENDING, (_, id: string) =>
+      quitDecisionResolvers.get(id)?.pending()
     );
 
     ipcMain.handle(IPC_CHANNELS.NOTEPAD_OPEN_FILE, async () => {
@@ -180,9 +156,9 @@ export const notepadIpc = {
         }
         const filePath = result.filePaths[0];
         approvedPaths.approveFile(filePath);
-        const read = await readTextFile(filePath);
+        const read = await readTextFile(filePath, true);
         if (read.error) return { canceled: false, error: read.error };
-        return { canceled: false, filePath, content: read.content };
+        return { canceled: false, filePath, ...read };
       } catch (e) {
         const message = e instanceof Error ? e.message : 'Failed to open file';
         return { canceled: false, error: message };
@@ -199,9 +175,9 @@ export const notepadIpc = {
           return { canceled: false, error: FILE_ACCESS_DENIED_MESSAGE };
         }
         try {
-          const read = await readTextFile(filePath);
+          const read = await readTextFile(filePath, true);
           if (read.error) return { canceled: false, error: read.error };
-          return { canceled: false, content: read.content, filePath };
+          return { canceled: false, ...read, filePath };
         } catch (e) {
           const message =
             e instanceof Error ? e.message : 'Failed to read file';
@@ -246,9 +222,9 @@ export const notepadIpc = {
           return { error: FILE_ACCESS_DENIED_MESSAGE };
         }
         try {
-          const read = await readTextFile(filePath);
+          const read = await readTextFile(filePath, true);
           if (read.error) return { error: read.error };
-          return { content: read.content, filePath };
+          return { ...read, filePath };
         } catch (e) {
           const message =
             e instanceof Error ? e.message : 'Failed to open file';
@@ -283,7 +259,7 @@ export const notepadIpc = {
       IPC_CHANNELS.NOTEPAD_QUIT_DECISION,
       (_, requestId: string, canQuit: boolean) => {
         const resolver = quitDecisionResolvers.get(requestId);
-        if (resolver) resolver(Boolean(canQuit));
+        resolver?.resolve(Boolean(canQuit));
       }
     );
   },

@@ -1,8 +1,39 @@
-import { contextBridge, ipcRenderer } from 'electron';
-import type { VariableContext } from '../shared/variable-context';
+import type { CurlExecuteRequest, CurlExecuteResponse } from '../shared/curl';
+import type {
+  NotepadFileInfo,
+  NotepadFileResult,
+  NotepadSaveRequest,
+} from '../shared/notepad';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import type {
+  LoadTestConfig,
+  LoadTestSummary,
+  LoadTestProgressTick,
+  LoadTestReport,
+  LoadTestHistoryEntry,
+} from '../shared/loadtest';
+import type {
+  VariableContext,
+  Environment,
+  Globals,
+} from '../shared/variable-context';
+
+import type {
+  CertificateFileKind,
+  CertificateSelection,
+  CertificateImport,
+  ClientCertificateImport,
+  CertificateResult,
+} from '../shared/certificates';
 
 // Inline IPC channels to avoid module resolution issues in sandbox
 const IPC_CHANNELS = {
+  CERTIFICATES_GET: 'certificates:get',
+  CERTIFICATES_PICK_FILE: 'certificates:pick-file',
+  CERTIFICATES_SYSTEM_TRUST: 'certificates:system-trust',
+  CERTIFICATES_IMPORT_CA: 'certificates:import-ca',
+  CERTIFICATES_ADD_CLIENT: 'certificates:add-client',
+  CERTIFICATES_REMOVE: 'certificates:remove',
   STORE_GET: 'store:get',
   STORE_GET_VARIABLE_CONTEXT: 'store:get-variable-context',
   STORE_SET: 'store:set',
@@ -13,6 +44,8 @@ const IPC_CHANNELS = {
   COLLECTION_DELETE: 'collection:delete',
 
   // Load Testing channels
+  LOADTEST_CONTEXT: 'loadtest:context',
+  LOADTEST_HISTORY: 'loadtest:history',
   LOADTEST_START: 'loadtest:start',
   LOADTEST_PROGRESS: 'loadtest:progress',
   LOADTEST_SUMMARY: 'loadtest:summary',
@@ -65,6 +98,8 @@ const IPC_CHANNELS = {
   AI_UPDATE_SESSION: 'ai:update-session',
 
   // Notepad channels
+  NOTEPAD_DROP: 'notepad:drop',
+  NOTEPAD_QUIT_PENDING: 'notepad:quit-pending',
   NOTEPAD_SAVE_FILE: 'notepad:save-file',
   NOTEPAD_OPEN_FILE: 'notepad:open-file',
   NOTEPAD_READ_FILE: 'notepad:read-file',
@@ -124,7 +159,10 @@ interface ApiRequest {
   name: string;
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS';
   url: string;
-  headers: Record<string, string>;
+  allowInsecureTls?: boolean;
+  headers:
+    | Record<string, string>
+    | { key: string; value: string; enabled: boolean }[];
   body?: {
     type: 'none' | 'json' | 'raw' | 'form-data' | 'form-urlencoded';
     content: string;
@@ -153,7 +191,7 @@ interface AppTheme {
   accentColor: string;
 }
 
-interface NotepadTab {
+interface NotepadTab extends NotepadFileInfo {
   id: string;
   title: string;
   content: string;
@@ -185,6 +223,11 @@ interface NotepadState {
 }
 
 interface AppState {
+  environments: Environment[];
+  activeEnvironmentId?: string;
+  globals?: Globals;
+  loadTestHistory?: LoadTestHistoryEntry[];
+  editorSettings?: { bodyFontSize: number };
   collections: Collection[];
   openTabs: any[];
   activeTabId?: string;
@@ -199,81 +242,6 @@ interface BackupInfo {
   id: string;
   filename: string;
   createdAt: number;
-}
-
-// Load Testing Types
-type HttpMethod =
-  | 'GET'
-  | 'POST'
-  | 'PUT'
-  | 'PATCH'
-  | 'DELETE'
-  | 'HEAD'
-  | 'OPTIONS';
-
-interface RequestBody {
-  type: 'none' | 'json' | 'raw' | 'form-data' | 'form-urlencoded';
-  content: string;
-}
-
-interface LoadTestTargetFromCollection {
-  kind: 'collection';
-  requestId: string;
-}
-
-interface LoadTestTargetAdHoc {
-  kind: 'adhoc';
-  method: HttpMethod;
-  url: string;
-  params?: Record<string, string | number | boolean>;
-  headers?: Record<string, string>;
-  auth?: {
-    type: 'none' | 'basic' | 'bearer' | 'apikey' | 'oauth2';
-    data?: unknown;
-  };
-  body?: RequestBody;
-  collectionId?: string;
-}
-
-type LoadTestTarget = LoadTestTargetFromCollection | LoadTestTargetAdHoc;
-
-interface LoadTestConfig {
-  rpm: number;
-  durationSec: number;
-  target: LoadTestTarget;
-  environmentId?: string;
-  followRedirects?: boolean;
-  insecureTLS?: boolean;
-  requestTimeoutMs?: number;
-}
-
-interface LoadTestProgressTick {
-  runId: string;
-  scheduled: number;
-  sent: number;
-  completed: number;
-  inFlight: number;
-  elapsedSec: number;
-}
-
-interface LoadTestSummary {
-  runId: string;
-  totalPlanned: number;
-  sent: number;
-  completed: number;
-  success: number;
-  error: number;
-  codeCounts: Record<string, number>;
-  minMs: number;
-  maxMs: number;
-  avgMs: number;
-  p50: number;
-  p95: number;
-  p99: number;
-  throughputRps: number;
-  wallTimeMs: number;
-  startedAt: number;
-  finishedAt: number;
 }
 
 // OAuth 2.0 Types
@@ -366,6 +334,7 @@ interface AiSendMessageResult {
 }
 
 interface ApiResponse {
+  certificateError?: boolean;
   status: number;
   statusText: string;
   headers: Record<string, string>;
@@ -476,6 +445,22 @@ interface MenuActionMessage {
 }
 
 const restbroAPI = {
+  certificates: {
+    get: (): Promise<CertificateResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.CERTIFICATES_GET),
+    pickFile: (
+      kind: CertificateFileKind
+    ): Promise<CertificateSelection | null> =>
+      ipcRenderer.invoke(IPC_CHANNELS.CERTIFICATES_PICK_FILE, kind),
+    setSystemTrust: (enabled: boolean): Promise<CertificateResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.CERTIFICATES_SYSTEM_TRUST, enabled),
+    importCA: (input: CertificateImport): Promise<CertificateResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.CERTIFICATES_IMPORT_CA, input),
+    addClient: (input: ClientCertificateImport): Promise<CertificateResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.CERTIFICATES_ADD_CLIENT, input),
+    remove: (id: string): Promise<CertificateResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.CERTIFICATES_REMOVE, id),
+  },
   store: {
     get: (): Promise<AppState> => ipcRenderer.invoke(IPC_CHANNELS.STORE_GET),
     getVariableContext: (collectionId?: string): Promise<VariableContext> =>
@@ -503,7 +488,17 @@ const restbroAPI = {
   },
 
   loadtest: {
-    start: (config: LoadTestConfig): Promise<{ runId: string }> =>
+    context: (): Promise<
+      Pick<
+        AppState,
+        'collections' | 'environments' | 'activeEnvironmentId' | 'globals'
+      >
+    > => ipcRenderer.invoke(IPC_CHANNELS.LOADTEST_CONTEXT),
+    history: (): Promise<LoadTestHistoryEntry[]> =>
+      ipcRenderer.invoke(IPC_CHANNELS.LOADTEST_HISTORY),
+    start: (
+      config: LoadTestConfig
+    ): Promise<{ runId: string; report: LoadTestReport }> =>
       ipcRenderer.invoke(IPC_CHANNELS.LOADTEST_START, config),
     cancel: (runId: string): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke(IPC_CHANNELS.LOADTEST_CANCEL, { runId }),
@@ -517,18 +512,22 @@ const restbroAPI = {
     onProgress: (
       callback: (progress: LoadTestProgressTick) => void
     ): (() => void) => {
-      ipcRenderer.on(IPC_CHANNELS.LOADTEST_PROGRESS, (_, progress) =>
-        callback(progress)
-      );
+      const listener = (
+        _: Electron.IpcRendererEvent,
+        data: LoadTestProgressTick
+      ): void => callback(data);
+      ipcRenderer.on(IPC_CHANNELS.LOADTEST_PROGRESS, listener);
       return () =>
-        ipcRenderer.removeAllListeners(IPC_CHANNELS.LOADTEST_PROGRESS);
+        ipcRenderer.removeListener(IPC_CHANNELS.LOADTEST_PROGRESS, listener);
     },
     onSummary: (callback: (summary: LoadTestSummary) => void): (() => void) => {
-      ipcRenderer.on(IPC_CHANNELS.LOADTEST_SUMMARY, (_, summary) =>
-        callback(summary)
-      );
+      const listener = (
+        _: Electron.IpcRendererEvent,
+        data: LoadTestSummary
+      ): void => callback(data);
+      ipcRenderer.on(IPC_CHANNELS.LOADTEST_SUMMARY, listener);
       return () =>
-        ipcRenderer.removeAllListeners(IPC_CHANNELS.LOADTEST_SUMMARY);
+        ipcRenderer.removeListener(IPC_CHANNELS.LOADTEST_SUMMARY, listener);
     },
   },
 
@@ -638,31 +637,36 @@ const restbroAPI = {
   },
 
   notepad: {
-    saveFile: (args: {
-      filePath?: string;
-      content: string;
-      defaultName?: string;
-    }): Promise<{
-      filePath?: string;
-      canceled?: boolean;
-      ok?: boolean;
-      error?: string;
-      code?: string;
-    }> => ipcRenderer.invoke(IPC_CHANNELS.NOTEPAD_SAVE_FILE, args),
-    openFile: (): Promise<{
-      filePath?: string;
-      content?: string;
-      canceled?: boolean;
-      error?: string;
-    }> => ipcRenderer.invoke(IPC_CHANNELS.NOTEPAD_OPEN_FILE),
-    readFile: (
-      filePath: string
-    ): Promise<{
-      content?: string;
-      canceled?: boolean;
-      error?: string;
-      filePath?: string;
-    }> => ipcRenderer.invoke(IPC_CHANNELS.NOTEPAD_READ_FILE, filePath),
+    saveFile: (args: NotepadSaveRequest): Promise<NotepadFileResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.NOTEPAD_SAVE_FILE, args),
+    openFile: (): Promise<NotepadFileResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.NOTEPAD_OPEN_FILE),
+    readFile: (filePath: string): Promise<NotepadFileResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.NOTEPAD_READ_FILE, filePath),
+    // The isolated preload obtains paths only from a real OS drop. The page
+    // cannot supply paths to the approval channel.
+    onFileDrop: (
+      callback: (paneId: number, paths: string[]) => void
+    ): (() => void) => {
+      const receive = (event: DragEvent): void => {
+        if (!event.isTrusted || !(event.target instanceof Element)) return;
+        const pane = event.target.closest('#notepad-tab.active .notepad-pane');
+        if (!pane || !event.target.closest('.notepad-editor-area')) return;
+        const paths = Array.from(event.dataTransfer?.files ?? [], (file) =>
+          webUtils.getPathForFile(file)
+        ).filter(Boolean);
+        if (!paths.length) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const paneId = pane.getAttribute('data-pane-root') === '1' ? 1 : 0;
+        void ipcRenderer.invoke(IPC_CHANNELS.NOTEPAD_DROP, paths).then(
+          (accepted: string[]) => callback(paneId, accepted),
+          () => callback(paneId, [])
+        );
+      };
+      window.addEventListener('drop', receive, true);
+      return () => window.removeEventListener('drop', receive, true);
+    },
     prepareSwaggerPreview: (
       content: string
     ): Promise<{
@@ -674,13 +678,8 @@ const restbroAPI = {
       previewUrl?: string;
     }> =>
       ipcRenderer.invoke(IPC_CHANNELS.NOTEPAD_PREPARE_SWAGGER_PREVIEW, content),
-    openPath: (
-      filePath: string
-    ): Promise<{
-      content?: string;
-      filePath?: string;
-      error?: string;
-    }> => ipcRenderer.invoke(IPC_CHANNELS.NOTEPAD_OPEN_PATH, filePath),
+    openPath: (filePath: string): Promise<NotepadFileResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.NOTEPAD_OPEN_PATH, filePath),
     getPendingFiles: (): Promise<string[]> =>
       ipcRenderer.invoke(IPC_CHANNELS.NOTEPAD_GET_PENDING_FILES),
     revealInFolder: (filePath: string): Promise<boolean> =>
@@ -696,6 +695,8 @@ const restbroAPI = {
           handler
         );
     },
+    quitPending: (id: string): void =>
+      ipcRenderer.send(IPC_CHANNELS.NOTEPAD_QUIT_PENDING, id),
     onBeforeQuit: (callback: (requestId: string) => void): (() => void) => {
       const handler = (_: unknown, requestId: string) => callback(requestId);
       ipcRenderer.on(IPC_CHANNELS.NOTEPAD_BEFORE_QUIT, handler);
@@ -782,7 +783,7 @@ const restbroAPI = {
   },
 
   curl: {
-    execute: (request: { id: string; rawCommand: string }): Promise<any> =>
+    execute: (request: CurlExecuteRequest): Promise<CurlExecuteResponse> =>
       ipcRenderer.invoke(IPC_CHANNELS.CURL_EXECUTE, request),
     cancel: (requestId: string): Promise<boolean> =>
       ipcRenderer.invoke(IPC_CHANNELS.CURL_CANCEL, requestId),

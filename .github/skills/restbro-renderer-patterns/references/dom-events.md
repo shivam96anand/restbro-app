@@ -1,6 +1,6 @@
 # Restbro renderer — CustomEvent catalog
 
-All events are dispatched on `document`. Reuse one of these before adding a new
+Events are dispatched on `document` unless otherwise noted. Reuse one of these before adding a new
 name. Regenerate with:
 
 ```bash
@@ -16,6 +16,7 @@ grep -rhoE "new CustomEvent\('[a-z0-9-]+'" src/renderer | sort -u
 | `nav-order-changed` | `{ order }` | `app-manager` → persistence |
 | `theme-changed` | `{ theme }` | `theme-manager` → Monaco editors |
 | `show-toast` | `{ type, message, durationMs? }` | anywhere → `toast-manager` |
+| `open-certificate-settings` | — | response banner → Settings security tab |
 | `open-history` | — | search toolbar / menu → `history-panel` |
 
 ## Collections
@@ -35,6 +36,7 @@ grep -rhoE "new CustomEvent\('[a-z0-9-]+'" src/renderer | sort -u
 |---|---|
 | `request-updated` | `{ request, requestMode? }` — routed by `request.id` to the owning tab and collection |
 | `request-auth-updated` | `{ requestId, previousAuth, auth }` — asynchronous OAuth result; merged into the owner only if its auth is unchanged |
+| `send-without-verification-once` | `{ requestId }` on `#send-request` only — main confirms the resolved HTTPS host |
 | `request-sending` | `{ requestId, requestMode, timestamp }` |
 | `response-received` | `{ request, response, requestMode }` (mode at send time) |
 | `request-failed` | `{ requestId, error }` |
@@ -88,9 +90,9 @@ grep -rhoE "new CustomEvent\('[a-z0-9-]+'" src/renderer | sort -u
 |---|---|
 | `open-ask-ai` | `{ context }` |
 | `open-in-notepad` | `{ text, title?, language? }` |
-| `open-in-curl-tool` | `{ curlCommand }` |
+| `open-in-curl-tool` | `{ curlCommand, sensitiveKey? }` |
 | `json-compare-load` | `{ left, right, … }` |
-| `loadtest-prefill-request` | request payload |
+| `loadtest-prefill-request` | `{ request, collectionId? }` replaces the whole target. During an active run, keep progress and Cancel visible and decline the handoff. |
 | `open-request-from-history` | `{ entry }` |
 
 - `environment-tokens-invalidated`: emitted synchronously when the user changes the active environment; clears generated OAuth tokens in open tabs, saved requests, and history before persistence. Pending OAuth work uses an environment generation to reject old results.

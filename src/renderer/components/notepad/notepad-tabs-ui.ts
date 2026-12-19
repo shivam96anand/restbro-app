@@ -30,13 +30,33 @@ export interface TabRenderingContext {
 
 export function renderTabs(
   ctx: TabRenderingContext,
-  _state: NotepadState
+  state: NotepadState
 ): void {
   if (!ctx.tabStrip) return;
-  ctx.tabStrip.innerHTML = '';
 
-  const tabs = ctx.store.getTabsForPane(ctx.paneId);
+  const tabs = state.tabs.filter((t) => (t.paneId ?? 0) === ctx.paneId);
   const activeId = ctx.store.getPaneActiveTabId(ctx.paneId);
+  // Keep live buttons across focus, typing and title changes. Replacing
+  // them during the first click interrupts double-click and drag gestures.
+  const buttons = Array.from(ctx.tabStrip.children) as HTMLButtonElement[];
+  if (
+    buttons.length === tabs.length &&
+    buttons.every((button, i) => button.dataset.tabId === tabs[i].id)
+  ) {
+    buttons.forEach((button, i) => {
+      const tab = tabs[i];
+      button.classList.toggle('active', tab.id === activeId);
+      button.title = tab.filePath ?? tab.title;
+      button
+        .querySelector('.tab-dirty')
+        ?.classList.toggle('visible', !!tab.isDirty);
+      const title = button.querySelector('.tab-title');
+      if (title && title.textContent !== tab.title)
+        title.textContent = tab.title;
+    });
+    return;
+  }
+  ctx.tabStrip.replaceChildren();
   const dragKey = 'text/x-notepad-tab';
 
   tabs.forEach((tab, idx) => {
@@ -176,13 +196,15 @@ export function updateStatusBar(
     eol = /\r\n/.test(value) ? 'CRLF' : 'LF';
   }
 
-  const fileName = tab.filePath
-    ? tab.filePath.split(/[/\\]/).pop() || tab.filePath
-    : tab.title;
+  const fileName = tab.title;
 
   elements.statusFile.textContent = fileName;
   elements.statusFile.title = tab.filePath || tab.title;
-  elements.statusState.textContent = tab.isDirty ? 'Unsaved' : 'Saved';
+  elements.statusState.textContent = tab.isDirty
+    ? 'Unsaved'
+    : tab.filePath
+      ? 'Saved'
+      : 'New';
   elements.statusState.className = `status-state ${tab.isDirty ? 'dirty' : 'clean'}`;
   elements.statusCursor.textContent = `Ln ${cursorPosition.lineNumber}, Col ${cursorPosition.column}`;
   elements.statusLines.textContent = `${lines} line${lines === 1 ? '' : 's'}`;

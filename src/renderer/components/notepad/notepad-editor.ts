@@ -8,7 +8,6 @@ import * as monaco from 'monaco-editor';
 import 'monaco-editor/esm/vs/basic-languages/typescript/typescript.contribution';
 import 'monaco-editor/esm/vs/basic-languages/css/css.contribution';
 import 'monaco-editor/esm/vs/basic-languages/html/html.contribution';
-import { forceInitialViewportTokenization } from '../request/monaco-tokenization';
 import { getRestbroMonacoTheme } from '../../utils/monaco-restbro-theme';
 
 export interface NotepadEditorOptions {
@@ -18,7 +17,7 @@ export interface NotepadEditorOptions {
 }
 
 export interface NotepadEditorCallbacks {
-  onContentChange: (value: string) => void;
+  onContentChange: () => void;
   onCursorChange: (
     lineNumber: number,
     column: number,
@@ -32,11 +31,11 @@ export function createNotepadEditor(
   callbacks: NotepadEditorCallbacks
 ): monaco.editor.IStandaloneCodeEditor {
   const editor = monaco.editor.create(container, {
-    value: '',
-    language: 'plaintext',
+    model: null,
     theme: getRestbroMonacoTheme(),
     automaticLayout: true,
     minimap: { enabled: false },
+    stickyScroll: { enabled: false },
     scrollBeyondLastLine: false,
     scrollbar: {
       verticalScrollbarSize: 12,
@@ -63,7 +62,6 @@ export function createNotepadEditor(
     tabCompletion: 'off',
     suggest: {
       preview: false,
-      inlineSuggest: false,
     },
     unicodeHighlight: {
       ambiguousCharacters: false,
@@ -72,13 +70,8 @@ export function createNotepadEditor(
     },
   });
 
-  // Tokenize the initial viewport synchronously so the first paint is already
-  // themed — avoids the white-then-colored flash / "late line" when switching
-  // to a large JSON document.
-  forceInitialViewportTokenization(editor);
-
   editor.onDidChangeModelContent(() => {
-    callbacks.onContentChange(editor.getValue());
+    callbacks.onContentChange();
   });
 
   editor.onDidChangeCursorPosition((evt) => {
@@ -134,22 +127,21 @@ export function triggerGoToLine(
   editor.getAction('editor.action.gotoLine')?.run();
 }
 
-/** Format the document if a formatter is registered for the active language. */
-export async function formatDocument(
-  editor: monaco.editor.IStandaloneCodeEditor
-): Promise<void> {
-  await editor.getAction('editor.action.formatDocument')?.run();
-}
-
 /** Strip trailing whitespace from every line in the active model. */
 export function trimTrailingWhitespace(value: string): string {
   // Preserve the file's original line endings.
-  return value.replace(/[ \t]+(\r?\n)/g, '$1').replace(/[ \t]+$/g, '');
+  // Match each run once even for very long spans of indentation.
+  return value.replace(/[ \t]+/g, (run: string, offset: number): string => {
+    const end = offset + run.length;
+    return end === value.length || value[end] === '\r' || value[end] === '\n'
+      ? ''
+      : run;
+  });
 }
 
 /** Ensure the buffer ends with exactly one trailing newline. */
 export function ensureFinalNewline(value: string): string {
   if (value.length === 0) return value;
   if (value.endsWith('\r\n') || value.endsWith('\n')) return value;
-  return value + '\n';
+  return value + (value.includes('\r\n') ? '\r\n' : '\n');
 }

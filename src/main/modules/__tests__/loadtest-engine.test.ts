@@ -18,6 +18,7 @@ vi.mock('../store-manager', () => ({
 
 vi.mock('../oauth', () => ({
   oauthManager: {
+    cancelAll: vi.fn(),
     getTokenInfo: vi.fn().mockReturnValue({ isValid: true, expiresIn: 3600 }),
     refreshToken: vi.fn().mockResolvedValue({
       success: true,
@@ -30,7 +31,9 @@ vi.mock('../oauth', () => ({
   },
 }));
 
-import { loadTestEngine as engine } from '../loadtest-engine';
+import { storeManager } from '../store-manager';
+import { oauthManager } from '../oauth';
+import { LoadTestEngine } from '../loadtest-engine';
 import { requestManager } from '../request-manager';
 import {
   LoadTestConfig,
@@ -52,10 +55,11 @@ function createConfig(overrides: Partial<LoadTestConfig> = {}): LoadTestConfig {
 }
 
 describe('loadtest-engine.ts', () => {
+  let engine: LoadTestEngine;
   beforeEach(() => {
     vi.clearAllMocks();
     vi.useFakeTimers();
-    engine.removeAllListeners();
+    engine = new LoadTestEngine();
 
     // Default mock for sendRequest
     vi.mocked(requestManager.sendRequest).mockResolvedValue({
@@ -72,6 +76,192 @@ describe('loadtest-engine.ts', () => {
   afterEach(() => {
     vi.useRealTimers();
   });
+
+  it.each([
+    { rpm: 90.9 },
+    { rpm: 10001 },
+    { durationSec: 1.1 },
+    { durationSec: 86401 },
+    { requestTimeoutMs: 999 },
+    { requestTimeoutMs: 300001 },
+  ])('rejects invalid settings before starting %o', async (overrides) => {
+    await expect(
+      engine.startLoadTest(createConfig(overrides))
+    ).rejects.toThrow();
+    expect(requestManager.sendRequest).not.toHaveBeenCalled();
+  });
+
+  it('pins the edited target, environment and folder context and retains only sanitized export metadata', async () => {
+    const env = {
+      id: 'test',
+      name: 'Test',
+      variables: { region: 'east', secret: 'synthetic-private' },
+      variableSecrets: { secret: true },
+    };
+    const state = {
+      collections: [
+        { id: 'folder', type: 'folder', variables: { tenant: 'blue' } },
+      ],
+      environments: [env],
+      activeEnvironmentId: 'test',
+    };
+    vi.mocked(storeManager.getState).mockReturnValueOnce(
+      state as unknown as ReturnType<typeof storeManager.getState>
+    );
+    const { runId, report } = await engine.startLoadTest(
+      createConfig({
+        target: {
+          kind: 'collection',
+          requestId: 'saved',
+          snapshot: {
+            kind: 'adhoc',
+            collectionId: 'folder',
+            method: 'POST',
+            url: 'https://user:pass@fixture.test/{{tenant}}/{{region}}',
+            auth: {
+              type: 'apikey',
+              data: { key: 'custom', location: 'query', value: 'private-key' },
+            },
+            params: [{ key: 'other', value: '{{secret}}', enabled: true }],
+            body: {
+              type: 'raw',
+              content: '{{region}}',
+              contentType: 'application/xml',
+            },
+          },
+        },
+      })
+    );
+    env.variables.region = 'west';
+    state.collections[0].variables.tenant = 'red';
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(requestManager.sendRequest).toHaveBeenCalledTimes(2);
+    for (const [request, options] of vi.mocked(requestManager.sendRequest).mock
+      .calls) {
+      expect(request.url).toBe('https://user:pass@fixture.test/blue/east');
+      expect(request.body).toEqual({
+        type: 'raw',
+        content: 'east',
+        contentType: 'application/xml',
+      });
+      expect(request.allowInsecureTls).toBe(false);
+      expect(options?.prepared).toBe(true);
+    }
+    expect(report.url).toBe(
+      'https://fixture.test/blue/east?other=[redacted]&custom=[redacted]'
+    );
+    expect(JSON.stringify(engine.getRunConfig(runId))).not.toMatch(
+      /private|user:pass/
+    );
+    expect(engine.getSamples(runId)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(300000);
+    expect(engine.getRunConfig(runId)).toBeNull();
+    expect(engine.getSamples(runId)).toEqual([]);
+  });
+
+  it('reserves the only slot through OAuth, and ignores late credentials after cancellation', async () => {
+    const result = vi.fn();
+    engine.on('summary', result);
+    let finish!: () => void;
+    vi.mocked(oauthManager.startFlow).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = (): void =>
+            resolve({
+              success: true,
+              data: { accessToken: 'late', tokenType: 'Bearer' },
+            });
+        })
+    );
+    const { runId } = await engine.startLoadTest(
+      createConfig({
+        target: {
+          kind: 'adhoc',
+          method: 'GET',
+          url: 'https://fixture.test',
+          auth: { type: 'oauth2', data: { clientId: 'test' } },
+        },
+      })
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(engine.startLoadTest(createConfig())).rejects.toThrow(
+      /already active/
+    );
+    await engine.cancelLoadTest(runId);
+    expect(oauthManager.cancelAll).toHaveBeenCalledWith(runId);
+    finish();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(requestManager.sendRequest).not.toHaveBeenCalled();
+    expect(result).toHaveBeenCalledTimes(1);
+    expect(result).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: 'cancelled',
+        sent: 0,
+        error: 0,
+        unsent: 2,
+      })
+    );
+  });
+
+  it('keeps ticking through the drain and reports only actual HTTP statuses and durations', async () => {
+    const progress = vi.fn(),
+      summary = vi.fn();
+    engine.on('progress', progress);
+    engine.on('summary', summary);
+    const base = {
+      status: 408,
+      statusText: 'Timeout',
+      timestamp: Date.now(),
+      size: 123,
+      body: 'error',
+      time: 1,
+      headers: {},
+    };
+    vi.mocked(requestManager.sendRequest)
+      .mockResolvedValueOnce({ ...base, clientFailure: 'timeout' })
+      .mockImplementationOnce(
+        () => new Promise((resolve) => setTimeout(() => resolve(base), 1250))
+      );
+    const { runId } = await engine.startLoadTest(
+      createConfig({ durationSec: 1, rpm: 120 })
+    );
+    await vi.advanceTimersByTimeAsync(2300);
+    expect(progress).toHaveBeenCalledWith(
+      expect.objectContaining({ phase: 'draining', inFlight: 1, sent: 2 })
+    );
+    expect(summary).toHaveBeenCalledWith(
+      expect.objectContaining({
+        responses: 1,
+        wallTimeMs: 2250,
+        throughputRps: 1000 / 2250,
+        p50: 1250,
+        failures: { timeout: 1 },
+        codeCounts: { 408: 1 },
+      })
+    );
+    expect(engine.getSamples(runId)[0]).not.toHaveProperty('status');
+    expect(engine.getSamples(runId)[0]).not.toHaveProperty('bytes');
+  });
+
+  it.each(['ftp://fixture.test', 'https://fixture.test/{{missing}}'])(
+    'fails preflight for %s without contacting OAuth',
+    async (url) => {
+      await expect(
+        engine.startLoadTest(
+          createConfig({
+            target: {
+              kind: 'adhoc',
+              method: 'GET',
+              url,
+              auth: { type: 'oauth2', data: {} },
+            },
+          })
+        )
+      ).rejects.toThrow();
+      expect(oauthManager.startFlow).not.toHaveBeenCalled();
+      expect(requestManager.sendRequest).not.toHaveBeenCalled();
+    }
+  );
 
   describe('startLoadTest — validation', () => {
     it('throws if totalPlanned rounds to 0 (rpm too low for durationSec)', async () => {

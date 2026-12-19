@@ -83,17 +83,25 @@ src/
 │       ├── ipc-manager.ts       # IPC handler registration
 │       ├── store-manager.ts     # Persistence (database.json, debounced writes)
 │       ├── request-builder.ts   # Request assembly + variable resolution
-│       ├── request-engine.ts    # HTTP execution via Node http/https
+│       ├── request-transport.ts # shared HTTP execution and redirect policy
+│       ├── request-proxy.ts     # system and manual HTTP(S) proxies
+│       ├── certificate-ipc.ts   # opaque file selections and settings
+│       ├── certificate-store.ts # private identities and CA imports
+│       ├── https-agent-cache.ts # verified TLS and per-identity pools
 │       ├── request-manager.ts   # Request lifecycle orchestration
 │       ├── variables.ts         # Variable resolution (req > env > folder > global)
 │       ├── oauth.ts             # Shared OAuth exchanges and scoped cancellation
-│       ├── oauth-http.ts        # OAuth transport, deadlines, response validation
+│       ├── oauth-http.ts        # OAuth deadlines and response validation
+│       ├── oauth-transport.ts   # token POSTs over the shared request engine
 │       ├── oauth-flows.ts       # PKCE/browser and device authorization
 │       ├── request-oauth.ts     # Token preparation for requests and load tests
 │       ├── ai-engine.ts         # LLM integration
 │       ├── curl-executor.ts     # Native cURL process lifecycle and cancellation
-│       ├── curl/                # Argument parsing, allowed options and response metadata
-│       ├── loadtest-engine.ts   # Performance testing
+│       ├── curl/                # Renderer ownership, body decoding and response metadata
+│       ├── loadtest-ipc.ts      # Load test lifecycle, context and history
+│       ├── loadtest-target.ts   # Resolve an edited request and redact report metadata
+│       ├── loadtest-engine.ts   # Scheduling, OAuth, cancellation and sample retention
+│       ├── loadtest-summary.ts  # HTTP metrics and delivery outcomes
 │       ├── loadtest-export.ts   # CSV/PDF export
 │       ├── jks-parser.ts        # SSL/TLS certificate parsing
 │       ├── update-manager.ts    # Auto-update
@@ -172,23 +180,35 @@ The cURL tab uses the system cURL executable (`/usr/bin/curl` on macOS/Linux,
 `%SystemRoot%\System32\curl.exe` on Windows). Ordinary API requests still use
 Node HTTP/HTTPS. The cURL IPC launches a fixed executable with an argument array
 and `shell: false`; it never runs a shell command. An allowlist accepts a single
-HTTP(S) transfer and inline request data. `curl/options.ts` rejects file reads,
+HTTP(S) transfer and inline request data. `src/shared/curl/options.ts` rejects file reads,
 file output, config/netrc loading, shell expansion and multiple transfers rather
 than ignoring them. Shell-style quoting, combined flags, `--name=value` and
-copied prompt prefixes are handled by `curl/tokenize.ts`.
+copied prompt prefixes are handled by `src/shared/curl/tokenize.ts`. The main process validates each command independently. The Pin preview uses the same parser.
 
 Native cURL owns redirects, credential forwarding rules, compression, proxying,
 HTTP versions, retries and timeouts. Availability of newer flags depends on the
 installed cURL version. User curlrc files are disabled; inherited proxy and trust
 environment settings remain effective. No shell variables are expanded.
 
-Response bodies are streamed into memory (50 MB display limit); response headers
-use a private temporary directory (1 MB display limit checked before reading).
-The directory is removed after completion or cancellation. The app cancels and
-awaits active cURL processes on shutdown. Headers and verbose output are presented
-through the response panels rather than mixed into response bodies. Raw native
-stderr is never returned because it can echo credentials. HTTP status and cURL
-exit status are separate, including for `--fail-with-body`.
+The initiating renderer document owns each native request. Reload, destruction
+or renderer failure cancels its transfers, including retries. Switching tabs
+or opening another command preserves the current transfer. Its original command
+and response stay paired in the session history. The 50-entry limit applies to
+drafts, pins and results together. The oldest unpinned entry is evicted first.
+
+Responses normally stream into memory. With retries enabled, cURL writes to a
+private seekable file so it can truncate the previous attempt before retrying.
+The display limit is 50 MB for bodies and 1 MB for headers. Temporary files are
+removed on completion or cancellation. Shutdown awaits process and file cleanup.
+Only sanitized metadata leaves native diagnostics. HTTP status and cURL exit
+status are separate, including for `--fail-with-body`.
+
+`src/renderer/components/curl/` owns the view, history and result panels.
+Copy uses the original decoded body or the redacted headers, depending on the
+active panel. Large JSON uses the response text worker and a virtualized editor.
+Leaving the tab disposes the editor and worker. A hidden response waits for the
+tab to become visible. Request previews mask credential fields before shell
+escaping in the shareable copy. The original command remains executable.
 
 Tests in `curl-native-integration.test.ts` compare local captured requests with
 the system cURL executable, and require permission to bind loopback ports. They

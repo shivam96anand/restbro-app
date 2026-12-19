@@ -114,12 +114,13 @@ export function buildNotepadLayout(
         <button data-action="reveal" role="menuitem">Reveal in Finder/Explorer</button>
         <button data-action="copyPath" role="menuitem">Copy Full Path</button>
       </div>
-      <div class="notepad-modal hidden" id="notepad-dirty-modal" role="dialog" aria-modal="true">
+      <div class="notepad-modal hidden" id="notepad-dirty-modal" aria-labelledby="notepad-dirty-modal-title" aria-describedby="notepad-dirty-modal-body" role="dialog" aria-modal="true">
         <div class="notepad-modal-content">
           <div class="modal-title" id="notepad-dirty-modal-title">Unsaved Changes</div>
           <div class="modal-body" id="notepad-dirty-modal-body">
             This tab has unsaved changes. Save before closing?
           </div>
+          <input id="notepad-rename-input" aria-label="Tab name" maxlength="255" hidden>
           <div class="modal-actions">
             <button class="np-btn primary" data-action="save">Save</button>
             <button class="np-btn ghost" data-action="discard">Don't Save</button>

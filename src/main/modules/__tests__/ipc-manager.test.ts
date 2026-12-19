@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 // Mock electron before import
@@ -20,11 +21,16 @@ vi.mock('fs/promises', () => ({
       )
     ),
   writeFile: vi.fn().mockResolvedValue(undefined),
-  stat: vi.fn().mockResolvedValue({ size: 12, isDirectory: () => false }),
+  stat: vi.fn().mockResolvedValue({
+    size: 12,
+    isDirectory: () => false,
+    isFile: () => true,
+  }),
 }));
 
 // Mock crypto
-vi.mock('crypto', () => ({
+vi.mock('crypto', async () => ({
+  createHash: (await import('node:crypto')).createHash,
   randomUUID: vi.fn().mockReturnValue('mock-uuid-1234'),
 }));
 
@@ -189,6 +195,8 @@ describe('ipc-manager.ts', () => {
         IPC_CHANNELS.COLLECTION_CREATE,
         IPC_CHANNELS.COLLECTION_UPDATE,
         IPC_CHANNELS.COLLECTION_DELETE,
+        IPC_CHANNELS.LOADTEST_CONTEXT,
+        IPC_CHANNELS.LOADTEST_HISTORY,
         IPC_CHANNELS.LOADTEST_START,
         IPC_CHANNELS.LOADTEST_CANCEL,
         IPC_CHANNELS.LOADTEST_EXPORT_CSV,
@@ -684,6 +692,21 @@ describe('ipc-manager.ts', () => {
   });
 
   describe('loadtest handlers', () => {
+    it('keeps unrelated response data out of load test reads', async () => {
+      const state = createState();
+      vi.mocked(storeManager.getState).mockReturnValue(state);
+      const context = await getHandler(IPC_CHANNELS.LOADTEST_CONTEXT)!({});
+      expect(context).toEqual({
+        collections: state.collections,
+        environments: state.environments,
+        activeEnvironmentId: state.activeEnvironmentId,
+        globals: state.globals,
+      });
+      expect(context).not.toHaveProperty('openTabs');
+      expect(context).not.toHaveProperty('history');
+      expect(await getHandler(IPC_CHANNELS.LOADTEST_HISTORY)!({})).toEqual([]);
+    });
+
     it('loadtest:start delegates to loadTestEngine.startLoadTest', async () => {
       const handler = getHandler(IPC_CHANNELS.LOADTEST_START)!;
       const config = {
@@ -931,18 +954,31 @@ describe('ipc-manager.ts', () => {
   });
 
   describe('curl handlers', () => {
-    it('curl:execute delegates to executeCurl', async () => {
-      const handler = getHandler(IPC_CHANNELS.CURL_EXECUTE)!;
-      const result = await handler({}, { command: 'curl http://example.com' });
-      expect(executeCurl).toHaveBeenCalled();
-      expect(result).toEqual({ id: 'curl-1', status: 200 });
-    });
-
-    it('curl:cancel delegates to cancelCurl', () => {
-      const handler = getHandler(IPC_CHANNELS.CURL_CANCEL)!;
-      const result = handler({}, 'req-1');
-      expect(cancelCurl).toHaveBeenCalledWith('req-1');
-      expect(result).toBe(true);
+    it('keeps transfer control with the owning document and detaches on completion', async () => {
+      const execute = getHandler(IPC_CHANNELS.CURL_EXECUTE)!;
+      const cancel = getHandler(IPC_CHANNELS.CURL_CANCEL)!;
+      const sender = Object.assign(new EventEmitter(), {
+        isDestroyed: () => false,
+      });
+      const request = { id: 'req-1', rawCommand: 'curl http://example.com' };
+      const run = execute({ sender }, request);
+      expect(executeCurl).toHaveBeenCalledWith(request);
+      expect(cancel({ sender: new EventEmitter() }, request.id)).toBe(false);
+      sender.emit('did-start-navigation', { isMainFrame: false });
+      sender.emit('did-start-navigation', {
+        isMainFrame: true,
+        isSameDocument: true,
+      });
+      expect(cancelCurl).not.toHaveBeenCalled();
+      expect(cancel({ sender }, request.id)).toBe(true);
+      sender.emit('did-start-navigation', {
+        isMainFrame: true,
+        isSameDocument: false,
+      });
+      expect(cancelCurl).toHaveBeenCalledTimes(2);
+      expect(await run).toEqual({ id: 'curl-1', status: 200 });
+      expect(sender.eventNames()).toEqual([]);
+      expect(cancel({ sender }, request.id)).toBe(false);
     });
   });
 

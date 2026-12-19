@@ -21,6 +21,8 @@ import React, {
 import { FixedSizeList as VirtualList } from 'react-window';
 import type { DiffRow, DiffChangeType } from '../types';
 import Icon from './Icon';
+import { displayPath } from '../utils/diffMap';
+import { formatResponseJson } from '../../../components/response-viewer/response-text';
 import './DiffTable.css';
 
 export interface DiffTableNavApi {
@@ -65,9 +67,11 @@ const DiffTable = forwardRef<DiffTableNavApi, DiffTableProps>(
   ) => {
     const listViewportRef = useRef<HTMLDivElement>(null);
     const listRef = useRef<VirtualList | null>(null);
-    const [listViewportHeight, setListViewportHeight] = useState(ROW_HEIGHT * 5);
-    const [selectedIdx, setSelectedIdx] = useState(-1);
-    const [expandedIdx, setExpandedIdx] = useState(-1);
+    const [listViewportHeight, setListViewportHeight] = useState(
+      ROW_HEIGHT * 5
+    );
+    const [selection, setSelection] = useState<DiffRow | null>(null);
+    const [detailsOpen, setDetailsOpen] = useState(false);
 
     // Counts per type (across ALL rows, regardless of current filter).
     const typeCounts = useMemo(() => {
@@ -90,26 +94,28 @@ const DiffTable = forwardRef<DiffTableNavApi, DiffTableProps>(
     const matchesValueSearch = (row: DiffRow, raw: string) => {
       const q = raw.trim().toLowerCase();
       if (!q) return true;
-      const haystack = `${stringifySafe(row.leftValue)}\n${stringifySafe(row.rightValue)}`.toLowerCase();
+      const haystack =
+        `${row.leftSource ?? stringifySafe(row.leftValue)}\n${row.rightSource ?? stringifySafe(row.rightValue)}`.toLowerCase();
       return haystack.includes(q);
     };
 
     const filteredRows = useMemo(() => {
       return rows.filter((row) => {
         if (!selectedTypes.includes(row.type)) return false;
-        if (!matchesPathKeywords(row.path || '', searchFilter)) return false;
+        if (!matchesPathKeywords(displayPath(row), searchFilter)) return false;
         if (!matchesValueSearch(row, valueFilter)) return false;
         return true;
       });
     }, [rows, searchFilter, valueFilter, selectedTypes]);
 
-    // Reset selection when filters or data change in a way that invalidates it.
+    const selectedIdx = selection ? filteredRows.indexOf(selection) : -1;
+    const expandedRow = detailsOpen && selectedIdx >= 0 ? selection : null;
     useEffect(() => {
-      if (selectedIdx >= filteredRows.length) {
-        setSelectedIdx(filteredRows.length > 0 ? 0 : -1);
-        setExpandedIdx(-1);
-      }
-    }, [filteredRows, selectedIdx]);
+      if (selectedIdx < 0) {
+        setSelection(null);
+        setDetailsOpen(false);
+      } else listRef.current?.scrollToItem(selectedIdx, 'smart');
+    }, [selectedIdx, listViewportHeight]);
 
     useEffect(() => {
       onSelectionChange?.(
@@ -140,14 +146,18 @@ const DiffTable = forwardRef<DiffTableNavApi, DiffTableProps>(
         step: (offset: number) => {
           if (filteredRows.length === 0) return;
           const next =
-            ((selectedIdx === -1 ? 0 : selectedIdx + offset) +
+            ((selectedIdx === -1
+              ? offset < 0
+                ? -1
+                : 0
+              : selectedIdx + offset) +
               filteredRows.length) %
             filteredRows.length;
-          setSelectedIdx(next);
-          listRef.current?.scrollToItem(next, 'smart');
+          setSelection(filteredRows[next]);
           // Auto-navigate the editor on the side that has a value.
           const row = filteredRows[next];
-          if (row.type === 'added') onNavigate(row.path, 'right');
+          if (row.type === 'added')
+            onNavigate(row.rightPath ?? row.path, 'right');
           else onNavigate(row.path, 'left');
         },
         filteredCount: () => filteredRows.length,
@@ -171,24 +181,19 @@ const DiffTable = forwardRef<DiffTableNavApi, DiffTableProps>(
       navigator.clipboard.writeText(path);
     };
 
-    const handleRowClick = (index: number) => {
-      setSelectedIdx(index);
+    const jump = (row: DiffRow, side: 'left' | 'right') => {
+      setSelection(row);
+      onNavigate(
+        side === 'right' ? (row.rightPath ?? row.path) : row.path,
+        side
+      );
     };
 
-    const handleRowDoubleClick = (index: number, side: 'left' | 'right') => {
-      const row = filteredRows[index];
-      if (!row) return;
-      onNavigate(row.path, side);
-    };
-
-    const toggleExpand = (index: number, e: React.MouseEvent) => {
+    const toggleExpand = (row: DiffRow, e: React.MouseEvent) => {
       e.stopPropagation();
-      setExpandedIdx((cur) => (cur === index ? -1 : index));
-      setSelectedIdx(index);
+      setDetailsOpen(row !== expandedRow);
+      setSelection(row);
     };
-
-    const expandedRow =
-      expandedIdx >= 0 ? filteredRows[expandedIdx] || null : null;
 
     const Row = ({
       index,
@@ -201,30 +206,35 @@ const DiffTable = forwardRef<DiffTableNavApi, DiffTableProps>(
       const leftDisabled = row.type === 'added';
       const rightDisabled = row.type === 'removed';
       const isSelected = index === selectedIdx;
-      const isExpanded = index === expandedIdx;
+      const isExpanded = row === expandedRow;
 
       return (
         <div
           style={style}
           className={`diff-row ${isSelected ? 'is-selected' : ''} ${isExpanded ? 'is-expanded' : ''}`}
-          onClick={() => handleRowClick(index)}
+          onClick={() => setSelection(row)}
         >
           <div className="diff-cell path-cell">
             <button
               className="row-expand-btn"
-              onClick={(e) => toggleExpand(index, e)}
+              onClick={(e) => toggleExpand(row, e)}
               aria-label={isExpanded ? 'Collapse details' : 'Expand details'}
               aria-expanded={isExpanded}
               title={isExpanded ? 'Collapse' : 'Expand'}
             >
               <Icon name={isExpanded ? 'chevron-up' : 'chevron-down'} />
             </button>
-            <span className="path-text" title={row.path || '/'}>
-              {row.path || '/'}
+            <span className="path-text" title={displayPath(row)}>
+              {displayPath(row)}
             </span>
             <button
               className="copy-path-btn"
-              onClick={(e) => copyPath(row.path, e)}
+              onClick={(e) =>
+                copyPath(
+                  row.type === 'added' ? (row.rightPath ?? row.path) : row.path,
+                  e
+                )
+              }
               title="Copy path"
               aria-label="Copy path"
             >
@@ -232,22 +242,25 @@ const DiffTable = forwardRef<DiffTableNavApi, DiffTableProps>(
             </button>
           </div>
           <div className="diff-cell type-cell">
-            <span className={`type-badge ${typeBadgeClass(row.type)}`} aria-label={row.type}>
+            <span
+              className={`type-badge ${typeBadgeClass(row.type)}`}
+              aria-label={row.type}
+            >
               {typeLabel(row.type)}
             </span>
           </div>
           <ValueCell
             value={row.leftValue}
+            source={row.leftSource}
             disabled={leftDisabled}
-            onJump={() => !leftDisabled && onNavigate(row.path, 'left')}
-            onDoubleClick={() => handleRowDoubleClick(index, 'left')}
+            onJump={() => jump(row, 'left')}
             side="left"
           />
           <ValueCell
             value={row.rightValue}
+            source={row.rightSource}
             disabled={rightDisabled}
-            onJump={() => !rightDisabled && onNavigate(row.path, 'right')}
-            onDoubleClick={() => handleRowDoubleClick(index, 'right')}
+            onJump={() => jump(row, 'right')}
             side="right"
           />
         </div>
@@ -276,7 +289,11 @@ const DiffTable = forwardRef<DiffTableNavApi, DiffTableProps>(
             onChange={(e) => onValueFilterChange(e.target.value)}
             aria-label="Search in values"
           />
-          <div className="type-filters" role="group" aria-label="Change type filter">
+          <div
+            className="type-filters"
+            role="group"
+            aria-label="Change type filter"
+          >
             {(['added', 'removed', 'changed'] as DiffChangeType[]).map((t) => {
               const active = selectedTypes.includes(t);
               return (
@@ -298,7 +315,7 @@ const DiffTable = forwardRef<DiffTableNavApi, DiffTableProps>(
         {expandedRow && (
           <ExpandedDetails
             row={expandedRow}
-            onClose={() => setExpandedIdx(-1)}
+            onClose={() => setDetailsOpen(false)}
           />
         )}
 
@@ -365,44 +382,29 @@ function stringifySafe(value: unknown): string {
   }
 }
 
-function formatForCell(value: unknown): { text: string; truncated: boolean } {
-  if (value === undefined) return { text: '(empty)', truncated: false };
-  if (value === null) return { text: 'null', truncated: false };
-  if (typeof value === 'string') {
-    const t = `"${value}"`;
-    return t.length > VALUE_MAX_CHARS
-      ? { text: t.slice(0, VALUE_MAX_CHARS) + '…', truncated: true }
-      : { text: t, truncated: false };
-  }
-  if (typeof value === 'number' || typeof value === 'boolean') {
-    return { text: String(value), truncated: false };
-  }
-  let json: string;
-  try {
-    json = JSON.stringify(value);
-  } catch {
-    json = String(value);
-  }
+function formatForCell(value: unknown, source?: string) {
+  const json =
+    value === undefined ? '(empty)' : (source ?? JSON.stringify(value));
   return json.length > VALUE_MAX_CHARS
     ? { text: json.slice(0, VALUE_MAX_CHARS) + '…', truncated: true }
     : { text: json, truncated: false };
 }
 
 interface ValueCellProps {
+  source?: string;
   value: unknown;
   disabled: boolean;
   side: 'left' | 'right';
   onJump: () => void;
-  onDoubleClick: () => void;
 }
 const ValueCell: React.FC<ValueCellProps> = ({
   value,
   disabled,
   side,
   onJump,
-  onDoubleClick,
+  source,
 }) => {
-  const { text, truncated } = formatForCell(value);
+  const { text, truncated } = formatForCell(value, source);
   return (
     <div
       className={`diff-cell value-cell ${side} ${disabled ? 'disabled' : 'clickable'}`}
@@ -411,10 +413,6 @@ const ValueCell: React.FC<ValueCellProps> = ({
       onClick={(e) => {
         e.stopPropagation();
         if (!disabled) onJump();
-      }}
-      onDoubleClick={(e) => {
-        e.stopPropagation();
-        if (!disabled) onDoubleClick();
       }}
       onKeyDown={(e) => {
         if (disabled) return;
@@ -437,7 +435,8 @@ interface ExpandedDetailsProps {
   onClose: () => void;
 }
 const ExpandedDetails: React.FC<ExpandedDetailsProps> = ({ row, onClose }) => {
-  const fmt = (v: unknown) => {
+  const fmt = (v: unknown, source?: string) => {
+    if (source) return formatResponseJson(source, true) ?? source;
     if (v === undefined) return '(empty)';
     try {
       return JSON.stringify(v, null, 2);
@@ -451,8 +450,8 @@ const ExpandedDetails: React.FC<ExpandedDetailsProps> = ({ row, onClose }) => {
         <span className={`type-badge ${typeBadgeClass(row.type)}`}>
           {typeLabel(row.type)}
         </span>
-        <code className="diff-details-path" title={row.path || '/'}>
-          {row.path || '/'}
+        <code className="diff-details-path" title={displayPath(row)}>
+          {displayPath(row)}
         </code>
         <button
           className="diff-details-close"
@@ -466,11 +465,11 @@ const ExpandedDetails: React.FC<ExpandedDetailsProps> = ({ row, onClose }) => {
       <div className="diff-details-body">
         <div className="diff-details-side">
           <span className="diff-details-side-label">Left</span>
-          <pre>{fmt(row.leftValue)}</pre>
+          <pre>{fmt(row.leftValue, row.leftSource)}</pre>
         </div>
         <div className="diff-details-side">
           <span className="diff-details-side-label">Right</span>
-          <pre>{fmt(row.rightValue)}</pre>
+          <pre>{fmt(row.rightValue, row.rightSource)}</pre>
         </div>
       </div>
     </div>

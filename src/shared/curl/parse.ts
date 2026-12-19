@@ -1,10 +1,17 @@
-import { CurlParsed } from '../../../shared/types';
-import { readCurlCommand } from './options';
+import type { CurlParsed } from '../curl';
+import { readCurlCommand, type CurlCommand } from './options';
 
 /** Preview/import model only. Execution always forwards the original arguments. */
 export function parseCurlCommand(raw: string): CurlParsed {
-  const { options, url: rawUrl } = readCurlCommand(raw, true);
-  const headers: Record<string, string> = {};
+  return describeCurl(readCurlCommand(raw, true));
+}
+
+export function describeCurl({
+  options,
+  url: rawUrl,
+}: CurlCommand): CurlParsed {
+  const headers: Record<string, string> = Object.create(null);
+  const removedHeaders: string[] = [];
   const flags: string[] = [];
   const data: string[] = [];
   const query: string[] = [];
@@ -13,14 +20,20 @@ export function parseCurlCommand(raw: string): CurlParsed {
   let head = false;
   let form = false;
   let json = false;
-  const setHeader = (key: string, value: string, defaultOnly = false) => {
+  let literalPath = false;
+  const setHeader = (key: string, value: string, defaultOnly = false): void => {
     const existing = Object.keys(headers).find(
       (k) => k.toLowerCase() === key.toLowerCase()
     );
-    if (existing && defaultOnly) return;
+    if (
+      defaultOnly &&
+      (existing ||
+        removedHeaders.some((k) => k.toLowerCase() === key.toLowerCase()))
+    )
+      return;
     headers[existing || key] = value;
   };
-  const encode = (value: string) => {
+  const encode = (value: string): string => {
     const eq = value.indexOf('=');
     const encoded = encodeURIComponent(
       eq < 0 ? value : value.slice(eq + 1)
@@ -35,9 +48,23 @@ export function parseCurlCommand(raw: string): CurlParsed {
     if (name === 'request') explicitMethod = value;
     else if (name === 'header') {
       const colon = value.indexOf(':');
-      if (colon > 0)
-        setHeader(value.slice(0, colon).trim(), value.slice(colon + 1).trim());
-      else if (value.endsWith(';')) setHeader(value.slice(0, -1), '');
+      const key = (
+        colon > 0
+          ? value.slice(0, colon)
+          : value.endsWith(';')
+            ? value.slice(0, -1)
+            : ''
+      ).trim();
+      if (!key) continue;
+      const field = colon > 0 ? value.slice(colon + 1).trim() : '';
+      if (colon > 0 && !field) {
+        removedHeaders.push(key);
+        continue;
+      }
+      const existing = Object.keys(headers).find(
+        (k) => k.toLowerCase() === key.toLowerCase()
+      );
+      setHeader(key, existing ? headers[existing] + '\n' + field : field);
     } else if (
       [
         'data',
@@ -55,7 +82,7 @@ export function parseCurlCommand(raw: string): CurlParsed {
     else if (name === 'user')
       setHeader(
         'Authorization',
-        `Basic ${Buffer.from(value).toString('base64')}`
+        `Basic ${btoa(Array.from(new TextEncoder().encode(value), (b) => String.fromCharCode(b)).join(''))}`
       );
     else if (name === 'oauth2-bearer')
       setHeader('Authorization', `Bearer ${value}`);
@@ -64,6 +91,8 @@ export function parseCurlCommand(raw: string): CurlParsed {
     else if (name === 'referer') setHeader('Referer', value);
     else {
       if (name === 'get' || name === 'no-get') get = name === 'get';
+      if (name === 'path-as-is' || name === 'no-path-as-is')
+        literalPath = name === 'path-as-is';
       if (name === 'head' || name === 'no-head') head = name === 'head';
       if (name === 'form' || name === 'form-string') form = true;
       flags.push(`${spelling}${value ? ` ${value}` : ''}`);
@@ -71,7 +100,8 @@ export function parseCurlCommand(raw: string): CurlParsed {
   }
   let body = data.length ? data.join(json ? '' : '&') : undefined;
   if (get && body !== undefined) {
-    query.push(body);
+    // Native cURL uses GET data in preference to --url-query.
+    query.splice(0, query.length, body);
     body = undefined;
   }
   if (body !== undefined)
@@ -86,6 +116,13 @@ export function parseCurlCommand(raw: string): CurlParsed {
     rawUrl && !/^[a-z][a-z\d+.-]*:\/\//i.test(rawUrl)
       ? `http://${rawUrl}`
       : rawUrl;
+  if (!literalPath && /\/\.\.?(?:\/|[?#]|$)/.test(url)) {
+    try {
+      url = new URL(url).toString();
+    } catch {
+      /* Let native cURL report invalid URLs. */
+    }
+  }
   if (query.length) {
     const hash = url.indexOf('#');
     const suffix = hash < 0 ? '' : url.slice(hash);
@@ -100,5 +137,6 @@ export function parseCurlCommand(raw: string): CurlParsed {
     headers,
     body,
     flags,
+    ...(removedHeaders.length ? { removedHeaders } : {}),
   };
 }

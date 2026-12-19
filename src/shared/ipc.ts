@@ -1,4 +1,10 @@
 export const IPC_CHANNELS = {
+  CERTIFICATES_GET: 'certificates:get',
+  CERTIFICATES_PICK_FILE: 'certificates:pick-file',
+  CERTIFICATES_SYSTEM_TRUST: 'certificates:system-trust',
+  CERTIFICATES_IMPORT_CA: 'certificates:import-ca',
+  CERTIFICATES_ADD_CLIENT: 'certificates:add-client',
+  CERTIFICATES_REMOVE: 'certificates:remove',
   STORE_GET: 'store:get',
   STORE_GET_VARIABLE_CONTEXT: 'store:get-variable-context',
   STORE_SET: 'store:set',
@@ -9,6 +15,8 @@ export const IPC_CHANNELS = {
   COLLECTION_DELETE: 'collection:delete',
 
   // Load Testing channels
+  LOADTEST_CONTEXT: 'loadtest:context',
+  LOADTEST_HISTORY: 'loadtest:history',
   LOADTEST_START: 'loadtest:start',
   LOADTEST_PROGRESS: 'loadtest:progress',
   LOADTEST_SUMMARY: 'loadtest:summary',
@@ -61,6 +69,8 @@ export const IPC_CHANNELS = {
   AI_UPDATE_SESSION: 'ai:update-session',
 
   // Notepad channels
+  NOTEPAD_DROP: 'notepad:drop',
+  NOTEPAD_QUIT_PENDING: 'notepad:quit-pending',
   NOTEPAD_SAVE_FILE: 'notepad:save-file',
   NOTEPAD_OPEN_FILE: 'notepad:open-file',
   NOTEPAD_READ_FILE: 'notepad:read-file',

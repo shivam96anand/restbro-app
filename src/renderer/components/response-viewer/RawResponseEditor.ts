@@ -7,7 +7,8 @@ import {
 import { Decoration, EditorView, keymap } from '@codemirror/view';
 import { defaultKeymap } from '@codemirror/commands';
 import { rawResponseColors, setQuoteIndex } from './raw-response-colors';
-import { RawTextLayout } from './raw-text-layout';
+import { RawTextLayout, TextLayout } from './raw-text-layout';
+import type { PrettyJsonLayout } from './pretty-json-layout';
 import { ResponseSearch } from './ResponseSearch';
 import { ResponseTextClient } from './response-text-client';
 
@@ -48,8 +49,9 @@ const matchHighlight = StateField.define({
 });
 
 export class RawResponseEditor {
-  private view: EditorView;
-  private layout: RawTextLayout;
+  protected readonly view: EditorView;
+  protected layout: TextLayout;
+  private readonly layoutForWrap: (wrap: boolean) => TextLayout;
   private currentMatch: { from: number; to: number } | null = null;
   private panel: ResponseSearch;
   private wrapping = new Compartment();
@@ -62,14 +64,18 @@ export class RawResponseEditor {
 
   constructor(
     container: HTMLElement,
-    text: string,
+    text: string | PrettyJsonLayout,
     private readonly document: ResponseTextClient,
     wrap: boolean,
     fontSize: number,
     language: 'json' | 'xml' | 'plain'
   ) {
     container.classList.add('raw-response-editor');
-    this.layout = new RawTextLayout(text, wrap);
+    const raw = typeof text === 'string';
+    this.layoutForWrap = raw
+      ? (on): TextLayout => new RawTextLayout(text, on)
+      : (on): TextLayout => text.display(on);
+    this.layout = this.layoutForWrap(wrap);
     this.view = new EditorView({
       parent: container,
       doc: this.layout.doc,
@@ -81,24 +87,30 @@ export class RawResponseEditor {
             ? value
             : this.layout.copyRange(range.from, range.to);
         }),
-        EditorView.contentAttributes.of({ 'aria-label': 'Raw response' }),
+        EditorView.contentAttributes.of({
+          'aria-label': raw ? 'Raw response' : 'Pretty JSON response',
+        }),
         keymap.of(defaultKeymap),
         this.wrapping.of(wrap ? EditorView.lineWrapping : []),
         language === 'plain'
           ? []
-          : rawResponseColors(language, () => this.layout),
+          : rawResponseColors(
+              language,
+              () => this.layout,
+              raw ? undefined : text.doc
+            ),
         matchHighlight,
         theme,
       ],
     });
-    if (language === 'json') {
+    if (raw && language === 'json') {
       void this.document.run({ type: 'quoteIndex' }).then((index) => {
         if (!this.disposed && index)
           this.view.dispatch({ effects: setQuoteIndex.of(index) });
       });
     }
     this.setFontSize(fontSize);
-    this.panel = new ResponseSearch(container);
+    this.panel = new ResponseSearch(container, !raw);
     this.panel.onSearchChange((query) => this.search(query));
     this.panel.onNavigate((direction) => this.navigate(direction));
     container.addEventListener(
@@ -117,6 +129,16 @@ export class RawResponseEditor {
       },
       { capture: true, signal: this.events.signal }
     );
+  }
+
+  /** Reparenting the response panel resets Chromium's scroll container. */
+  preserveScroll(): () => void {
+    const { scrollTop, scrollLeft } = this.view.scrollDOM;
+    return () => {
+      if (this.disposed) return;
+      this.view.scrollDOM.scrollTop = scrollTop;
+      this.view.scrollDOM.scrollLeft = scrollLeft;
+    };
   }
 
   triggerFind(): void {
@@ -140,11 +162,15 @@ export class RawResponseEditor {
     this.view.dispatch({ effects: activeMatch.of(null) });
     if (!query) return;
     this.timer = setTimeout(async () => {
-      const result = await this.document.run({ type: 'search', query });
+      const result = await this.document.run({
+        type: 'search',
+        query,
+        options: this.panel.options && { ...this.panel.options },
+      });
       if (!result || revision !== this.searchRevision) return;
       this.total = result.total;
       this.index = result.index;
-      this.showMatch(result.offset, query.length);
+      this.showMatch(result.offset, result.length ?? query.length);
     }, 100);
   }
 
@@ -162,7 +188,10 @@ export class RawResponseEditor {
       result.index !== this.index
     )
       return;
-    this.showMatch(result.offset, this.panel.getQuery().length);
+    this.showMatch(
+      result.offset,
+      result.length ?? this.panel.getQuery().length
+    );
   }
 
   private showMatch(offset: number, length: number): void {
@@ -189,7 +218,7 @@ export class RawResponseEditor {
       return;
     }
     const old = this.layout;
-    this.layout = new RawTextLayout(old.raw, on);
+    this.layout = this.layoutForWrap(on);
     const selection = this.view.state.selection.main;
     const anchor = this.layout.toDisplay(old.toSource(selection.anchor));
     const head = this.layout.toDisplay(old.toSource(selection.head));

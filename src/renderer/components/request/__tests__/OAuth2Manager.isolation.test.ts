@@ -174,20 +174,62 @@ describe('OAuth editor isolation', () => {
     });
   });
 
-  it('uses the displayed authentication method for new and older requests', async () => {
-    const field = () =>
-      document.querySelector<HTMLSelectElement>(
+  it.each<[Record<string, string>, string]>([
+    [{}, 'headers'],
+    [{ credentials: 'headers' }, 'headers'],
+    [{ credentials: 'basic' }, 'basic'],
+    [{ credentials: 'body' }, 'body'],
+  ])(
+    'preserves saved client authentication %j through edits and toggles',
+    (saved, expected) => {
+      const config = { ...configA, ...saved, accessToken: 'dummy-token' };
+      auth.load({ type: 'oauth2', config }, 'folder-A', 'A');
+      const field = document.querySelector<HTMLSelectElement>(
         '#oauth-client-authentication'
       )!;
-    expect(field().value).toBe('headers');
-    expect(field().closest('#oauth-advanced-content')).toBeNull();
-    field().value = 'body';
-    field().dispatchEvent(new Event('change', { bubbles: true }));
-    expect(updates).toHaveBeenCalledWith(
-      expect.objectContaining({ credentials: 'body' })
-    );
+      expect(field.closest('#oauth-advanced-content')).toBeNull();
+      expect(Array.from(field.options, (option) => option.text)).toEqual([
+        'Send as Basic Auth header',
+        'Send client credentials in body',
+      ]);
+      expect(field.value).toBe(expected);
+      expect(updates).not.toHaveBeenCalled();
+      const prefix = document.querySelector<HTMLInputElement>(
+        '[data-field="headerPrefix"]'
+      )!;
+      prefix.value = 'Token';
+      prefix.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(updates).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          credentials: expected,
+          accessToken: 'dummy-token',
+          headerPrefix: 'Token',
+        })
+      );
+      const header = expected === 'headers' ? 'headers' : 'basic';
+      for (const index of [1, 0]) {
+        field.selectedIndex = index;
+        field.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(updates).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            credentials: index ? 'body' : header,
+          })
+        );
+      }
+      expect(startFlow).not.toHaveBeenCalled();
+    }
+  );
+
+  it('defaults a new request to Basic after loading an older request', async () => {
     auth.load({ type: 'oauth2', config: {} }, 'folder-B', 'B');
-    expect(field().value).toBe('basic');
+    const client = document.querySelector<HTMLInputElement>(
+      '[data-field="clientId"]'
+    )!;
+    client.value = 'new-client';
+    client.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(updates).toHaveBeenLastCalledWith(
+      expect.objectContaining({ credentials: 'basic', clientId: 'new-client' })
+    );
     const operation = manager['handleGetToken']();
     await vi.waitFor(() =>
       expect(startFlow).toHaveBeenCalledWith(
@@ -253,7 +295,10 @@ describe('OAuth editor isolation', () => {
     const dispatch = vi.spyOn(document, 'dispatchEvent');
     const operation = manager['handleGetToken']();
     await vi.waitFor(() =>
-      expect(window.restbro.oauth.startFlow).toHaveBeenCalled()
+      expect(startFlow).toHaveBeenCalledWith(
+        expect.objectContaining({ credentials: 'headers' }),
+        { requestId: 'A' }
+      )
     );
     auth.load({ type: 'oauth2', config: configB }, 'folder-B', 'B');
     vi.mocked(helpers.updateTokenInfo).mockClear();
@@ -272,7 +317,13 @@ describe('OAuth editor isolation', () => {
     expect(event?.detail).toMatchObject({
       requestId: 'A',
       previousAuth: { config: configA },
-      auth: { config: { clientId: 'client-A', accessToken: 'dummy-token-A' } },
+      auth: {
+        config: {
+          clientId: 'client-A',
+          credentials: 'headers',
+          accessToken: 'dummy-token-A',
+        },
+      },
     });
     expect(updates).not.toHaveBeenCalled();
     expect(helpers.updateTokenInfo).not.toHaveBeenCalled();
@@ -289,6 +340,7 @@ describe('OAuth editor isolation', () => {
         type: 'oauth2',
         config: {
           ...configA,
+          credentials: 'headers',
           refreshToken: 'dummy-refresh',
           accessToken: 'dummy-old',
           expiresAt: '2000-01-01',
@@ -308,7 +360,7 @@ describe('OAuth editor isolation', () => {
           tokenType: 'Bearer',
         },
       });
-      await result;
+      expect((await result)?.config.credentials).toBe('headers');
       const input = document.querySelector(
         '[data-field="clientId"]'
       ) as HTMLInputElement;
@@ -325,16 +377,14 @@ describe('OAuth editor isolation', () => {
           clientSecret: 'dummy-B',
         })
       );
-      expect(updates.mock.calls.at(-1)?.[0].accessToken).toBeUndefined();
+      expect(updates.mock.lastCall?.[0].accessToken).toBeUndefined();
       expect(helpers.updateTokenInfo).not.toHaveBeenCalled();
     }
   );
 
   it('does not show a late manual token failure on B', async () => {
     const operation = manager['handleGetToken']();
-    await vi.waitFor(() =>
-      expect(window.restbro.oauth.startFlow).toHaveBeenCalled()
-    );
+    await vi.waitFor(() => expect(startFlow).toHaveBeenCalled());
     auth.load({ type: 'oauth2', config: configB }, 'folder-B', 'B');
     vi.mocked(helpers.updateOAuthStatus).mockClear();
     finish({ success: false, error: 'Token request failed' });

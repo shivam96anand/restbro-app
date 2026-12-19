@@ -1,14 +1,28 @@
-import { TabsManager } from '../tabs-manager';
-import { ApiRequest } from '../../../shared/types';
+import type { TabsManager } from '../tabs-manager';
+import type { ApiRequest } from '../../../shared/types';
 
 type TimeUnit = 'ms' | 's';
+
+export const SEND_WITHOUT_VERIFICATION_ONCE = 'send-without-verification-once';
+
+/** Only the API editor offers a one-time exception. Never expose it in cURL. */
+export function developmentSendButton(): HTMLButtonElement | null {
+  if (
+    document.querySelector(
+      '#api-tab:not(.active), #curl-tool-tab.active, #curl-section.active'
+    )
+  )
+    return null;
+  return document.querySelector<HTMLButtonElement>('#send-request');
+}
 
 /**
  * Owns the chevron "more send options" dropdown next to the Send button,
  * and the inline status bar used by the scheduled/repeat/N-times actions.
  *
  * All actions compose existing behaviour:
- *   - triggering a send   → click `#send-request`
+ *   - scheduled sends    → click `#send-request`
+ *   - one-time TLS send  → scoped event on `#send-request`
  *   - cancelling a send   → `request-cancel-trigger` custom event
  *   - completion signals  → `response-received` / `request-failed` events
  *
@@ -71,7 +85,15 @@ export class SendOptionsManager {
     menu.appendChild(this.buildIntervalItem());
     menu.appendChild(this.buildNTimesItem());
     menu.appendChild(this.buildSeparator());
-    menu.appendChild(this.buildLoadTestItem());
+    menu.appendChild(
+      this.buildActionItem(
+        'Load test…',
+        'Open in Load Testing with values prefilled',
+        () => this.redirectToLoadTest()
+      )
+    );
+    const developmentItem = this.buildDevelopmentItem();
+    if (developmentItem) menu.append(this.buildSeparator(), developmentItem);
 
     document.body.appendChild(menu);
     this.menuEl = menu;
@@ -135,18 +157,53 @@ export class SendOptionsManager {
     });
   }
 
-  private buildLoadTestItem(): HTMLElement {
+  private buildDevelopmentItem(): HTMLButtonElement | null {
+    const tab = this.tabsManager.getActiveTab();
+    const requestId = tab?.request.id;
+    const send = developmentSendButton();
+    if (!requestId || !send || tab.activeDetailsTab === 'curl') return null;
+    const item = this.buildActionItem(
+      'Send without TLS verification…',
+      'Development only · asks before sending',
+      () => {
+        if (
+          this.tabsManager.getActiveTab()?.request.id !== requestId ||
+          developmentSendButton() !== send ||
+          send.matches(':disabled')
+        )
+          return;
+        send.dispatchEvent(
+          new CustomEvent(SEND_WITHOUT_VERIFICATION_ONCE, {
+            detail: { requestId },
+          })
+        );
+      }
+    );
+    item.classList.add('send-options-menu__action--warning');
+    item.disabled = send.matches(':disabled');
+    return item;
+  }
+
+  private buildActionItem(
+    label: string,
+    hint: string,
+    action: () => void
+  ): HTMLButtonElement {
     const row = document.createElement('button');
     row.type = 'button';
     row.className = 'send-options-menu__action';
     row.setAttribute('role', 'menuitem');
-    row.innerHTML = `
-      <span class="send-options-menu__action-label">Load test…</span>
-      <span class="send-options-menu__action-hint">Open in Load Testing with values prefilled</span>
-    `;
+    const title = document.createElement('span');
+    title.className = 'send-options-menu__action-label';
+    title.textContent = label;
+    const subtitle = document.createElement('span');
+    subtitle.className = 'send-options-menu__action-hint';
+    subtitle.textContent = hint;
+    row.append(title, subtitle);
     row.addEventListener('click', () => {
+      if (!row.isConnected || row.disabled) return;
       this.closeMenu();
-      this.redirectToLoadTest();
+      action();
     });
     return row;
   }
@@ -356,8 +413,10 @@ export class SendOptionsManager {
     // Decoupled handoff: LoadTestPage listens for this event and prefills
     // either the saved-request picker (if it has a collectionId) or the
     // ad-hoc editor. The user just fills in RPM + duration.
+    const safeRequest = { ...request };
+    delete safeRequest.allowInsecureTls;
     const detail = {
-      request,
+      request: safeRequest,
       collectionId: activeTab?.collectionId,
     };
     document.dispatchEvent(

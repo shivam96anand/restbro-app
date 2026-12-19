@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, dialog } from 'electron';
 import { windowManager } from './modules/window-manager';
 import { storeManager } from './modules/store-manager';
 import { ipcManager } from './modules/ipc-manager';
@@ -32,7 +32,7 @@ function pickFilesFromArgv(argv: string[]): string[] {
 
 class RestbroApp {
   private isQuitting = false;
-  private quitGuardActive = true;
+  private checkingExit = false;
 
   async initialize(): Promise<void> {
     // Enforce single-instance so file-association double-clicks reuse the
@@ -86,8 +86,38 @@ class RestbroApp {
     }
   }
 
+  private async confirmExit(): Promise<boolean> {
+    if (!(await notepadIpc.requestQuitDecision())) return false;
+    try {
+      await storeManager.flush(true);
+      return true;
+    } catch {
+      dialog.showErrorBox(
+        'Restbro could not save the session',
+        'Your notes are still open. Check disk space and permissions or save them to separate files before quitting.'
+      );
+      return false;
+    }
+  }
+
   private createWindow(): void {
-    windowManager.createMainWindow();
+    const win = windowManager.createMainWindow();
+    let allowClose = false;
+    win.on('close', (event) => {
+      if (allowClose || this.isQuitting || win.webContents.isCrashed()) return;
+      event.preventDefault();
+      if (this.checkingExit) return;
+      this.checkingExit = true;
+      void this.confirmExit()
+        .then((ok) => {
+          if (!ok || win.isDestroyed()) return;
+          allowClose = true;
+          if (!win.isDestroyed()) win.close();
+        })
+        .finally(() => {
+          this.checkingExit = false;
+        });
+    });
   }
 
   private setupEventHandlers(): void {
@@ -109,33 +139,21 @@ class RestbroApp {
 
     app.on('before-quit', async (event) => {
       if (this.isQuitting) return;
-      // Ask the renderer if it has unsaved notepad work first.
-      if (this.quitGuardActive) {
-        event.preventDefault();
-        this.quitGuardActive = false;
-        const canQuit = await notepadIpc.requestQuitDecision();
-        if (!canQuit) {
-          this.quitGuardActive = true;
+      event.preventDefault();
+      if (this.checkingExit) return;
+      this.checkingExit = true;
+      try {
+        const win = windowManager.getMainWindow();
+        if (win && !win.webContents.isCrashed() && !(await this.confirmExit()))
           return;
-        }
         this.isQuitting = true;
-        try {
-          await this.gracefulShutdown();
-        } catch (error) {
-          console.error('Error during graceful shutdown:', error);
-        }
+        await this.gracefulShutdown();
         app.quit();
-        return;
-      }
-      if (!this.isQuitting) {
-        event.preventDefault();
-        this.isQuitting = true;
-        try {
-          await this.gracefulShutdown();
-        } catch (error) {
-          console.error('Error during graceful shutdown:', error);
-        }
-        app.quit();
+      } catch (error) {
+        this.isQuitting = false;
+        console.error('Error during graceful shutdown:', error);
+      } finally {
+        this.checkingExit = false;
       }
     });
   }
@@ -169,6 +187,8 @@ class RestbroApp {
 
 const restbroApp = new RestbroApp();
 
-if (require.main === module) {
+// Electron can load the compiled entry through its module loader without
+// assigning require.main. Only bootstrap inside an Electron main process.
+if (process.type === 'browser') {
   restbroApp.initialize().catch(console.error);
 }

@@ -29,7 +29,7 @@ const MAX_DETAIL_LENGTH = 300;
 const ERROR_CODE_COPY: Record<string, { title: string; hint?: string }> = {
   invalid_client: {
     title: 'Client authentication failed',
-    hint: 'Check the Client ID and Client Secret. In Client Authentication, choose the method used by the working client. For Postman’s Basic header, select “Basic Auth header (Postman)”.',
+    hint: 'Check the Client ID and Client Secret. Under Client Authentication, choose the Basic Auth header or request body as required by the token endpoint.',
   },
   unauthorized_client: {
     title: 'Client is not allowed to use this grant',
@@ -133,6 +133,16 @@ function formatTransportError(message: string): OAuthErrorDisplay | null {
       hint: 'Check the proxy route and whether the token endpoint requires a client certificate.',
     };
   }
+  if (
+    /client certificate|ERR_SSL_CLIENT_AUTH_CERT_NEEDED|alert[_ ](?:certificate[_ ]required|bad[_ ]certificate)/i.test(
+      message
+    )
+  ) {
+    return {
+      title: 'Client certificate required or rejected',
+      hint: 'In Settings → Security & Certificates, check the client certificate for the token endpoint’s host and port.',
+    };
+  }
   if (/cancelled by user|AbortError/i.test(message)) {
     return { title: 'Token request cancelled' };
   }
@@ -168,7 +178,7 @@ function formatTransportError(message: string): OAuthErrorDisplay | null {
     return {
       title: 'TLS certificate could not be verified',
       detail: trimDetail(message),
-      hint: 'The token endpoint uses a certificate your machine does not trust. Install the CA certificate or use a trusted endpoint.',
+      hint: 'Check the Token URL and certificate validity. For a private issuer, review the certificate authorities in Settings → Security & Certificates.',
     };
   }
   return null;
@@ -252,9 +262,6 @@ export function formatOAuthError(rawMessage: unknown): OAuthErrorDisplay {
   // Strip a leading "Error: " added by callers before matching.
   const normalized = message.replace(/^error:\s*/i, '');
 
-  const transport = formatTransportError(normalized);
-  if (transport) return transport;
-
   // `Token request failed: 401 Unauthorized - <body>`
   const httpMatch =
     /^Token request failed:\s*(\d{3})[^-]*(?:-\s*([\s\S]*))?$/i.exec(
@@ -278,9 +285,13 @@ export function formatOAuthError(rawMessage: unknown): OAuthErrorDisplay {
     };
   } else {
     parsed = describeBody(normalized);
-    // Nothing structured to work with — surface the original message as-is.
+    // An OAuth response can mention certificates even when TLS succeeded.
     if (!parsed.code) {
-      return { title: parsed.description || 'Token request failed' };
+      return (
+        formatTransportError(normalized) ?? {
+          title: parsed.description || 'Token request failed',
+        }
+      );
     }
   }
 

@@ -28,6 +28,7 @@ export interface MonacoJsonEditorOptions {
   onChange: (value: string) => void;
   onValidityChange?: (valid: boolean, error?: string, empty?: boolean) => void;
   readOnly?: boolean;
+  wordWrap?: boolean;
   /**
    * When true, Cmd/Ctrl+F toggles the find widget (open when hidden, close
    * when already showing) instead of Monaco's default open-only behavior.
@@ -63,13 +64,13 @@ export class MonacoJsonEditor {
         this.reportValidation(result, result.empty)
       );
     }
-    this.initialize(options.value);
+    this.initialize(options.value, options.wordWrap ?? true);
     if (this.editor && options.getVariableContext) {
       registerVariableCompletions(this.editor, options.getVariableContext);
     }
   }
 
-  private initialize(value: string): void {
+  private initialize(value: string, wordWrap: boolean): void {
     this.editor = createBodyMonacoEditor(this.container, {
       value,
       language: 'json',
@@ -98,7 +99,7 @@ export class MonacoJsonEditor {
       glyphMargin: false,
       lineDecorationsWidth: 0,
       lineNumbersMinChars: 1,
-      wordWrap: 'on',
+      wordWrap: wordWrap ? 'on' : 'off',
       tabSize: 2,
       insertSpaces: true,
       autoIndent: 'full',

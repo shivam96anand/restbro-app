@@ -80,7 +80,7 @@
   border: 1px solid var(--text-secondary);
   border-radius: 4px;
   background: var(--compare-base);
-  accent-color: var(--primary-color);
+  accent-color: var(--compare-accent-text);
   cursor: pointer;
 }
 
@@ -164,6 +164,9 @@
 }
 
 .compare-tool-rail {
+  /* Keep the center controls independent of the app's selected accent. */
+  --compare-charcoal: color-mix(in srgb, var(--compare-chrome) 83%, var(--text-secondary));
+  --compare-accent-text: color-mix(in srgb, var(--text-primary) 80%, var(--text-secondary));
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -209,41 +212,58 @@
   stroke-width: 1.7;
 }
 
+.compare-tool-rail .compare-action-btn {
+  background: var(--compare-charcoal);
+  border-color: color-mix(in srgb, var(--compare-charcoal) 90%, var(--text-primary));
+  border-radius: 8px;
+  color: var(--compare-accent-text);
+  font-weight: 500;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
 .compare-action-list .compare-action-btn {
   min-height: 44px;
   flex-direction: column;
   gap: 3px;
   padding: 4px 2px;
-  background: var(--compare-control);
-  border-color: var(--compare-line);
-  color: var(--text-primary);
   font-size: 11px;
 }
 
 .compare-paths-btn {
   justify-content: flex-start;
-  background: var(--compare-control);
-  border-color: var(--compare-line);
-  color: var(--text-primary);
   min-height: 28px;
 }
 
 .compare-paths-btn .compare-paths-chevron {
   width: 12px;
   margin-left: auto;
-  color: var(--text-secondary);
 }
 
-.compare-action-btn:enabled:hover {
+.compare-copy:enabled:hover {
   background: color-mix(in srgb, var(--compare-control) 92%, var(--text-primary));
   border-color: color-mix(in srgb, var(--compare-line) 72%, var(--text-secondary));
   color: var(--text-primary);
 }
 
-.compare-action-btn.is-active {
-  background: color-mix(in srgb, var(--compare-chrome) 84%, var(--primary-color));
-  border-color: color-mix(in srgb, var(--compare-line) 48%, var(--primary-color));
-  color: var(--compare-accent-text);
+.compare-tool-rail .compare-action-btn:enabled:hover {
+  background: color-mix(in srgb, var(--compare-charcoal) 92%, var(--text-primary));
+  border-color: color-mix(in srgb, var(--compare-charcoal) 75%, var(--text-primary));
+}
+
+.compare-tool-rail .compare-action-btn.is-active {
+  background: color-mix(in srgb, var(--compare-charcoal) 84%, var(--text-primary));
+  border-color: var(--text-secondary);
+  color: var(--text-primary);
+}
+
+.compare-tool-rail .compare-action-btn.is-active:hover {
+  background: color-mix(in srgb, var(--compare-charcoal) 79%, var(--text-primary));
+  border-color: var(--compare-accent-text);
+}
+
+.compare-tool-rail .compare-action-btn:disabled {
+  color: var(--text-secondary);
+  opacity: 1;
 }
 
 .json-compare-container :is(.compare-action-btn, .option-toggle input, .json-editor-error):focus-visible {
@@ -277,6 +297,10 @@
 }
 
 .compare-splitter:focus-visible { outline: 1px solid var(--primary-color); }
+
+.empty-state .undo-clear {
+  margin-left: 12px;
+}
 
 .empty-state {
   display: flex;

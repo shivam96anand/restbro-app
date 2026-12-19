@@ -1,7 +1,7 @@
+import { compareDocuments } from '../compareDocuments';
 import { describe, it, expect } from 'vitest';
 import {
   toJsonPointer,
-  buildDiffRows,
   findTextRangeForPath,
   computeDecorations,
 } from '../../utils/diffMap';
@@ -32,39 +32,31 @@ describe('toJsonPointer', () => {
   });
 });
 
-describe('buildDiffRows', () => {
-  it('returns empty array for undefined delta', () => {
-    expect(buildDiffRows(undefined)).toEqual([]);
-  });
+describe('diff rows from original documents', () => {
+  const compare = (
+    a: unknown,
+    b: unknown
+  ): ReturnType<typeof compareDocuments>['rows'] =>
+    compareDocuments(JSON.stringify(a), JSON.stringify(b)).rows;
 
-  it('returns empty array for empty delta', () => {
-    expect(buildDiffRows({})).toEqual([]);
+  it('returns empty rows for identical inputs', () => {
+    expect(compare(null, null)).toEqual([]);
   });
-
-  it('detects added values (single-element array)', () => {
-    const delta = { name: ['John'] };
-    const rows = buildDiffRows(delta);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toEqual({
-      path: '/name',
-      type: 'added',
-      rightValue: 'John',
-    });
+  it('returns empty rows for empty documents', () => {
+    expect(compare({}, {})).toEqual([]);
   });
-
-  it('detects removed values ([old, 0, 0])', () => {
-    const delta = { age: [25, 0, 0] };
-    const rows = buildDiffRows(delta);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toEqual({
-      path: '/age',
-      type: 'removed',
-      leftValue: 25,
-    });
+  it('detects added values', () => {
+    expect(compare({}, { name: 'John' })).toEqual([
+      { path: '/name', type: 'added', rightValue: 'John' },
+    ]);
   });
-
+  it('detects removed values', () => {
+    expect(compare({ age: 25 }, {})).toEqual([
+      { path: '/age', type: 'removed', leftValue: 25 },
+    ]);
+  });
   it('compares a replacement of the entire document as one change at the root', () => {
-    expect(buildDiffRows([null, { pending: true }])).toEqual([
+    expect(compare(null, { pending: true })).toEqual([
       {
         path: '',
         type: 'changed',
@@ -72,70 +64,54 @@ describe('buildDiffRows', () => {
         rightValue: { pending: true },
       },
     ]);
-    expect(buildDiffRows([false, 0])).toEqual([
+    expect(compare(false, 0)).toEqual([
       { path: '', type: 'changed', leftValue: false, rightValue: 0 },
     ]);
   });
-
-  it('detects changed values ([old, new])', () => {
-    const delta = { status: ['active', 'inactive'] };
-    const rows = buildDiffRows(delta);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toEqual({
-      path: '/status',
-      type: 'changed',
-      leftValue: 'active',
-      rightValue: 'inactive',
-    });
+  it('detects changed values', () => {
+    expect(compare({ status: 'active' }, { status: 'inactive' })).toEqual([
+      {
+        path: '/status',
+        type: 'changed',
+        leftValue: 'active',
+        rightValue: 'inactive',
+      },
+    ]);
   });
-
-  it('handles nested object deltas (recursion)', () => {
-    const delta = { user: { name: ['Alice', 'Bob'] } };
-    const rows = buildDiffRows(delta);
-    expect(rows).toHaveLength(1);
-    expect(rows[0].path).toBe('/user/name');
-    expect(rows[0].type).toBe('changed');
+  it('handles nested object edits', () => {
+    expect(
+      compare({ user: { name: 'Alice' } }, { user: { name: 'Bob' } })
+    ).toMatchObject([{ path: '/user/name', type: 'changed' }]);
   });
-
-  it('handles text diff format [patch, 0, 2]', () => {
-    const delta = { description: ['some diff patch', 0, 2] };
-    const rows = buildDiffRows(delta);
-    expect(rows).toHaveLength(1);
-    expect(rows[0].type).toBe('changed');
-    expect(rows[0].path).toBe('/description');
+  it('keeps full text values for long strings', () => {
+    const before = 'old'.repeat(1000),
+      after = 'new'.repeat(1000);
+    expect(compare({ description: before }, { description: after })).toEqual([
+      {
+        path: '/description',
+        type: 'changed',
+        leftValue: before,
+        rightValue: after,
+      },
+    ]);
   });
-
-  it('skips array move operations ([value, newIdx, 3])', () => {
-    const delta = { _t: 'a', _0: ['', 2, 3] };
-    const rows = buildDiffRows(delta);
-    expect(rows).toHaveLength(0);
+  it('skips pure moves by default', () => {
+    expect(compare([1, 2, 3], [2, 3, 1])).toEqual([]);
   });
-
-  it('handles array delta with _t marker', () => {
-    const delta = { _t: 'a', '0': ['new item'], _1: ['removed', 0, 0] };
-    const rows = buildDiffRows(delta);
-    expect(rows).toHaveLength(2);
-
-    const added = rows.find((r) => r.type === 'added');
-    expect(added).toBeDefined();
-    expect(added!.path).toBe('/0');
-
-    const removed = rows.find((r) => r.type === 'removed');
-    expect(removed).toBeDefined();
-    // _1 → path segment "1" (leading _ stripped for array deltas)
-    expect(removed!.path).toBe('/1');
+  it('maps array changes and insertions to distinct paths', () => {
+    expect(compare(['old'], ['changed', 'new'])).toMatchObject([
+      { type: 'changed', path: '/0' },
+      { type: 'added', path: '/1' },
+    ]);
   });
-
-  it('skips _t meta key', () => {
-    const delta = { _t: 'a' };
-    const rows = buildDiffRows(delta);
-    expect(rows).toHaveLength(0);
+  it('handles literal marker keys as data', () => {
+    expect(compare({ _t: 'a' }, { _t: 'a' })).toEqual([]);
+    expect(compare({ _t: 'a' }, {})).toEqual([
+      { path: '/_t', type: 'removed', leftValue: 'a' },
+    ]);
   });
-
-  it('uses basePath to prefix paths', () => {
-    const delta = { x: [1] };
-    const rows = buildDiffRows(delta, ['root']);
-    expect(rows[0].path).toBe('/root/x');
+  it('preserves the full path to an inserted key', () => {
+    expect(compare({ root: {} }, { root: { x: 1 } })[0].path).toBe('/root/x');
   });
 });
 

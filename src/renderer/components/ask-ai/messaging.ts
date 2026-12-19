@@ -115,7 +115,7 @@ export function setupStreamListener(
   container: HTMLElement,
   onChunk: (chunk: string) => void
 ): () => void {
-  return restbro.ai.onMessageStream(
+  return window.restbro.ai.onMessageStream(
     (data: { requestId: string; chunk: string }) => {
       if (state.isSending) {
         if (!state.currentRequestId && data.requestId) {
@@ -128,19 +128,6 @@ export function setupStreamListener(
       }
     }
   );
-}
-
-// Re-declare for setupStreamListener
-declare global {
-  interface Window {
-    restbro: {
-      ai: {
-        onMessageStream: (
-          callback: (data: { requestId: string; chunk: string }) => void
-        ) => () => void;
-      };
-    };
-  }
 }
 
 // Use the actual API

@@ -96,7 +96,10 @@ export class CollectionRunner {
       let error: string | undefined;
 
       try {
-        response = await window.restbro.request.send(req);
+        response = await window.restbro.request.send({
+          ...req,
+          allowInsecureTls: false,
+        });
       } catch (e: any) {
         error = e?.message || 'Request failed';
       }

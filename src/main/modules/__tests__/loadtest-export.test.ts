@@ -163,6 +163,30 @@ describe('loadtest-export.ts', () => {
   });
 
   describe('exportPdf', () => {
+    it('exports retained sanitized summary metadata after sample expiry or restart', async () => {
+      vi.mocked(loadTestEngine.getRunConfig).mockReturnValue(null);
+      vi.mocked(dialog.showSaveDialog).mockResolvedValue({
+        canceled: false,
+        filePath: '/tmp/summary.pdf',
+      });
+      const summary = createSummary();
+      summary.report = {
+        kind: 'collection',
+        method: 'GET',
+        url: 'https://fixture.test/saved',
+        environmentName: 'West',
+        rpm: 60,
+        durationSec: 10,
+      };
+      expect(await exporter.exportPdf(summary.runId, summary)).toEqual({
+        ok: true,
+      });
+      expect(fs.writeFile).toHaveBeenCalledWith(
+        '/tmp/summary.pdf',
+        expect.anything()
+      );
+    });
+
     it('returns error when run config not found', async () => {
       vi.mocked(loadTestEngine.getRunConfig).mockReturnValue(null);
 

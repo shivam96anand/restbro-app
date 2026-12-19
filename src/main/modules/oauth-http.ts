@@ -1,9 +1,5 @@
-import { net } from 'electron';
 import { OAuthConfig, OAuthTokenResponse } from '../../shared/types';
-import {
-  fetchClientCredentials,
-  OAuthPostOptions,
-} from './oauth-client-credentials-http';
+import { postOAuthForm, OAuthPostOptions } from './oauth-transport';
 
 export const OAUTH_HTTP_TIMEOUT_MS = 30_000;
 const formEncode = (value: string): string =>
@@ -12,8 +8,7 @@ const formEncode = (value: string): string =>
 function basicCredentials(config: OAuthConfig): string {
   const id = config.clientId;
   const secret = config.clientSecret || '';
-  // Postman's Basic auth sends the original UTF-8 values. Existing Restbro
-  // requests use RFC 6749 §2.3.1 form encoding and trim pasted credentials.
+  // Older saved requests form-encode the two fields before constructing Basic.
   const pair =
     config.credentials === 'basic'
       ? `${id}:${secret}`
@@ -88,8 +83,7 @@ export async function oauthHttp<T>(
   signal: AbortSignal,
   read: (response: Response) => Promise<T>,
   headers: Record<string, string> = {},
-  timeoutMs = OAUTH_HTTP_TIMEOUT_MS,
-  clientCredentials = false
+  timeoutMs = OAUTH_HTTP_TIMEOUT_MS
 ): Promise<T> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -122,10 +116,7 @@ export async function oauthHttp<T>(
       body: params.toString(),
       signal: controller.signal,
     };
-    const request =
-      clientCredentials && new URL(url).protocol === 'https:'
-        ? fetchClientCredentials(url, options)
-        : net.fetch(url, options);
+    const request = postOAuthForm(url, options);
     return await Promise.race([request.then(read), interrupted]);
   } finally {
     clearTimeout(timer);
@@ -215,8 +206,7 @@ export async function tokenRequest(
         };
       },
       headers,
-      timeoutMs,
-      config.grantType === 'client_credentials'
+      timeoutMs
     );
   } catch (error) {
     throw new Error(

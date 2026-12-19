@@ -6,10 +6,25 @@ import { loadAuthFields, readAuthFields } from './auth-fields';
 import { iconHtml } from '../../utils/icons';
 
 export const clientAuthenticationOptions = `
-  <option value="basic">Basic Auth header (Postman)</option>
+  <option value="basic" data-basic-auth>Send as Basic Auth header</option>
   <option value="body">Send client credentials in body</option>
-  <option value="headers">Basic Auth header (RFC 6749, percent-encoded)</option>
 `;
+
+/** Keep the saved Basic encoding on the one header option, even after a
+ * round trip through body authentication. Older requests omitted the field. */
+export function prepareClientAuthentication(
+  select: HTMLSelectElement | null,
+  config: Record<string, string>
+): 'headers' | 'basic' | 'body' {
+  const legacy =
+    Object.keys(config).length > 0 &&
+    config.credentials !== 'basic' &&
+    config.credentials !== 'body';
+  const header = legacy ? 'headers' : 'basic';
+  const option = select?.querySelector<HTMLOptionElement>('[data-basic-auth]');
+  if (option) option.value = header;
+  return config.credentials === 'body' ? 'body' : header;
+}
 
 export class OAuth2UIRenderer {
   /**
@@ -236,9 +251,10 @@ export class OAuth2UIRenderer {
   }
 
   loadConfigToDOM(config: Record<string, string>): void {
-    // Saved requests predating this control used form-encoded Basic auth.
-    const credentials =
-      config.credentials || (Object.keys(config).length ? 'headers' : 'basic');
+    const credentials = prepareClientAuthentication(
+      document.querySelector('#oauth-client-authentication'),
+      config
+    );
     loadAuthFields({ ...config, credentials });
   }
 }

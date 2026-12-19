@@ -1,32 +1,8 @@
-/**
- * Data extraction utilities for AdHoc target editor
- */
-
-type HttpMethod =
-  | 'GET'
-  | 'POST'
-  | 'PUT'
-  | 'PATCH'
-  | 'DELETE'
-  | 'HEAD'
-  | 'OPTIONS';
-
-interface LoadTestTargetAdHoc {
-  kind: 'adhoc';
-  method: HttpMethod;
-  url: string;
-  params?: Record<string, string | number | boolean>;
-  headers?: Record<string, string>;
-  auth?: {
-    type: 'none' | 'basic' | 'bearer' | 'apikey' | 'oauth2';
-    data?: unknown;
-  };
-  body?: {
-    type: 'none' | 'json' | 'raw' | 'form-data' | 'form-urlencoded';
-    content: string;
-  };
-  collectionId?: string;
-}
+import type {
+  HttpMethod,
+  LoadTestTargetAdHoc,
+  KeyValuePair,
+} from '../../../shared/types';
 
 export class TargetAdHocDataExtractor {
   /**
@@ -35,11 +11,11 @@ export class TargetAdHocDataExtractor {
   static getKeyValuePairs(
     container: HTMLElement,
     editorId: string
-  ): Record<string, string> {
+  ): KeyValuePair[] {
     const editor = container.querySelector(`#${editorId}`);
-    if (!editor) return {};
+    if (!editor) return [];
 
-    const pairs: Record<string, string> = {};
+    const pairs: KeyValuePair[] = [];
     const rows = editor.querySelectorAll('.kv-row');
 
     rows.forEach((row) => {
@@ -47,12 +23,12 @@ export class TargetAdHocDataExtractor {
       const keyInput = row.querySelector('.key-input') as HTMLInputElement;
       const valueInput = row.querySelector('.value-input') as HTMLInputElement;
 
-      if (
-        checkbox.checked &&
-        keyInput.value.trim() &&
-        valueInput.value.trim()
-      ) {
-        pairs[keyInput.value.trim()] = valueInput.value.trim();
+      if (checkbox.checked && keyInput.value.trim()) {
+        pairs.push({
+          enabled: true,
+          key: keyInput.value.trim(),
+          value: valueInput.value,
+        });
       }
     });
 
@@ -62,10 +38,9 @@ export class TargetAdHocDataExtractor {
   /**
    * Extract auth configuration
    */
-  static getAuthConfig(container: HTMLElement): {
-    type: 'none' | 'basic' | 'bearer' | 'apikey' | 'oauth2';
-    data?: any;
-  } {
+  static getAuthConfig(
+    container: HTMLElement
+  ): NonNullable<LoadTestTargetAdHoc['auth']> {
     const authType = (
       container.querySelector('#target-auth-type') as HTMLSelectElement
     ).value;
@@ -74,10 +49,10 @@ export class TargetAdHocDataExtractor {
       return { type: 'none' };
     }
 
-    const data: any = {};
+    const data: Record<string, string> = {};
 
     switch (authType) {
-      case 'basic':
+      case 'basic': {
         const username = container.querySelector(
           '#auth-username'
         ) as HTMLInputElement;
@@ -87,13 +62,15 @@ export class TargetAdHocDataExtractor {
         data.username = username?.value || '';
         data.password = password?.value || '';
         break;
-      case 'bearer':
+      }
+      case 'bearer': {
         const token = container.querySelector(
           '#auth-token'
         ) as HTMLInputElement;
         data.token = token?.value || '';
         break;
-      case 'apikey':
+      }
+      case 'apikey': {
         const key = container.querySelector('#auth-key') as HTMLInputElement;
         const value = container.querySelector(
           '#auth-value'
@@ -105,6 +82,7 @@ export class TargetAdHocDataExtractor {
         data.value = value?.value || '';
         data.location = location?.value || 'header';
         break;
+      }
       case 'oauth2':
         data.grantType =
           (
@@ -193,14 +171,17 @@ export class TargetAdHocDataExtractor {
         break;
     }
 
-    return { type: authType as any, data };
+    return {
+      type: authType as NonNullable<LoadTestTargetAdHoc['auth']>['type'],
+      data,
+    };
   }
 
   /**
    * Extract body configuration
    */
   static getBodyConfig(container: HTMLElement): {
-    type: 'none' | 'json' | 'raw' | 'form-urlencoded';
+    type: 'none' | 'json' | 'raw' | 'form-urlencoded' | 'form-data';
     content: string;
   } {
     const bodyType = container.querySelector(
@@ -211,8 +192,8 @@ export class TargetAdHocDataExtractor {
     ) as HTMLTextAreaElement;
 
     return {
-      type: bodyType.value as any,
-      content: bodyContent.value || '',
+      type: bodyType.value as NonNullable<LoadTestTargetAdHoc['body']>['type'],
+      content: bodyType.value === 'none' ? '' : bodyContent.value || '',
     };
   }
 
@@ -257,7 +238,9 @@ export class TargetAdHocDataExtractor {
       errors.push('URL is required');
     } else {
       try {
-        new URL(target.url);
+        const url = new URL(target.url);
+        if (!['https:', 'http:'].includes(url.protocol))
+          errors.push('Use an HTTP or HTTPS URL.');
       } catch {
         errors.push('Invalid URL format');
       }

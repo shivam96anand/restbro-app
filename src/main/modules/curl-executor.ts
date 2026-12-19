@@ -1,19 +1,19 @@
-import { curlDisplayParsed } from '../../shared/curl-display';
+import { decodeCurlBody } from './curl/body';
+import { curlDisplayParsed, curlDisplayUrl } from '../../shared/curl-display';
 import { spawn, ChildProcess } from 'child_process';
 import { mkdtemp, readFile, rm, stat } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { CurlExecuteRequest, CurlExecuteResponse } from '../../shared/types';
 import {
-  CurlExecuteRequest,
-  CurlExecuteResponse,
-  CurlParsed,
-} from '../../shared/types';
-import { readCurlCommand, validateCurlCommand } from './curl/options';
-import { parseCurlCommand } from './curl/parse';
+  checkedCurlCommand,
+  validateCurlCommand,
+} from '../../shared/curl/options';
+import { parseCurlCommand, describeCurl } from '../../shared/curl/parse';
 import { curlExitMessage, parseResponseHeaders } from './curl/response';
 
 export { parseCurlCommand, validateCurlCommand };
-export type { CurlValidation } from './curl/options';
+export type { CurlValidation } from '../../shared/curl/options';
 
 interface ActiveCurl {
   child?: ChildProcess;
@@ -38,7 +38,14 @@ export async function executeCurl(
 ): Promise<CurlExecuteResponse> {
   const start = Date.now();
   const { id, rawCommand } = request;
-  let parsed: CurlParsed = { method: 'GET', url: '', headers: {}, flags: [] };
+  const validation = checkedCurlCommand(rawCommand);
+  const parsed =
+    validation.ok && validation.command.url
+      ? curlDisplayParsed(
+          describeCurl(validation.command),
+          request.sensitiveKey
+        )
+      : undefined;
   const failure = (
     error: string,
     statusText = 'Error'
@@ -53,10 +60,8 @@ export async function executeCurl(
     parsed,
     error,
   });
-  const validation = validateCurlCommand(rawCommand);
   if (!validation.ok) return failure(validation.reason, 'Blocked');
-  const command = readCurlCommand(rawCommand);
-  parsed = curlDisplayParsed(parseCurlCommand(rawCommand));
+  const { command } = validation;
   if (!command.url) return failure('No URL found in curl command');
   if (activeRequests.has(id))
     return failure('This request is already running.');
@@ -71,6 +76,18 @@ export async function executeCurl(
     directory = await mkdtemp(join(tmpdir(), 'restbro-curl-'));
     if (active.cancelled) return failure('Request cancelled.', 'Cancelled');
     const headerPath = join(directory, 'headers');
+    // curl rewinds and truncates a seekable output on retry. Piped stdout
+    // concatenates failed attempts with the last reply (including compressed data).
+    const retryPath = command.options.some(
+      (o) => o.name === 'retry' && Number(o.value) > 0
+    )
+      ? join(directory, 'response')
+      : undefined;
+    // GET data and --url-query interactions depend on the installed cURL.
+    // Prefer its effective URL for an unredirected request, after masking.
+    const reportUrl = command.options.some(
+      (o) => o.name === 'get' || o.name === 'url-query'
+    );
     // UI owns stdout/headers. -i/-v are represented by the response panels;
     // they must not mix diagnostics into the body or leak authentication.
     const args = [
@@ -84,12 +101,15 @@ export async function executeCurl(
       '--show-error',
       '--no-verbose',
       '--no-include',
+      ...(retryPath ? ['--max-filesize', String(MAX_RESPONSE_BYTES)] : []),
       '--output',
-      '-',
+      retryPath ?? '-',
       '--dump-header',
       headerPath,
       '--write-out',
-      '%{stderr}\nRESTBRO_METRICS:%{http_code}:%{time_total}\n',
+      '%{stderr}\n' +
+        (reportUrl ? 'RESTBRO_URL:%{num_redirects}:%{url_effective}\n' : '') +
+        'RESTBRO_METRICS:%{http_code}:%{time_total}\n',
     ];
     const chunks: Buffer[] = [];
     let bytes = 0;
@@ -107,6 +127,24 @@ export async function executeCurl(
         env: { ...process.env, SSLKEYLOGFILE: '' },
       });
       active.child = child;
+      // Older native versions may only check declared Content-Length.
+      const monitor = retryPath
+        ? setInterval(() => {
+            void stat(retryPath)
+              .then(({ size }) => {
+                if (size > MAX_RESPONSE_BYTES) {
+                  tooLarge = true;
+                  child.kill();
+                }
+              })
+              .catch(() => {
+                /* Output may not exist until the first byte. */
+              });
+          }, 50)
+        : undefined;
+      const cleanup = (): void => {
+        if (monitor) clearInterval(monitor);
+      };
       child.stdout!.on('data', (chunk: Buffer) => {
         bytes += chunk.length;
         if (bytes > MAX_RESPONSE_BYTES) {
@@ -118,6 +156,9 @@ export async function executeCurl(
         stderr = (stderr + chunk.toString('utf8')).slice(-16384);
       });
       child.once('error', (error: NodeJS.ErrnoException) => {
+        cleanup();
+        if (error.code === 'E2BIG' || error.code === 'ENAMETOOLONG')
+          return reject(error);
         if (error.code === 'ENOENT') resolve({ code: null, missing: true });
         else
           reject(
@@ -126,11 +167,14 @@ export async function executeCurl(
             )
           );
       });
-      child.once('close', (code) => resolve({ code }));
+      child.once('close', (code) => {
+        cleanup();
+        resolve({ code });
+      });
       if (active.cancelled) child.kill();
     });
     if (active.cancelled) return failure('Request cancelled.', 'Cancelled');
-    if (tooLarge)
+    if (tooLarge || (retryPath && result.code === 63))
       return failure('Response exceeded the cURL tab’s 50 MB display limit.');
     if (result.missing)
       return failure(
@@ -143,6 +187,14 @@ export async function executeCurl(
       );
     }
     const status = Number(metrics?.[1] || 0);
+    if (reportUrl && status && parsed) {
+      const effective = stderr.match(
+        /(?:^|\n)RESTBRO_URL:0:([^\r\n]+)\r?\nRESTBRO_METRICS:/
+      )?.[1];
+      if (effective)
+        parsed.url =
+          curlDisplayUrl(effective, request.sensitiveKey) || parsed.url;
+    }
     let rawHeaders = '';
     try {
       if ((await stat(headerPath)).size > MAX_HEADERS_BYTES)
@@ -151,14 +203,25 @@ export async function executeCurl(
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
-    const body = Buffer.concat(chunks);
+    let body = Buffer.concat(chunks);
+    if (retryPath) {
+      try {
+        if ((await stat(retryPath)).size > MAX_RESPONSE_BYTES)
+          return failure(
+            'Response exceeded the cURL tab’s 50 MB display limit.'
+          );
+        body = await readFile(retryPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    }
     const response = parseResponseHeaders(rawHeaders, status);
     return {
       id,
       status,
       statusText: response.statusText || 'Error',
       headers: response.headers,
-      body: body.toString('utf8'),
+      ...decodeCurlBody(body, response.headers['content-type']),
       size: body.length,
       time: Date.now() - start,
       parsed,
@@ -167,7 +230,15 @@ export async function executeCurl(
         ? { error: curlExitMessage(result.code ?? 2) }
         : {}),
     };
-  } catch {
+  } catch (error) {
+    if (
+      ['E2BIG', 'ENAMETOOLONG'].includes(
+        (error as NodeJS.ErrnoException).code || ''
+      )
+    )
+      return failure(
+        'The command exceeds the system argument size limit. Use API Send for large request bodies.'
+      );
     // Do not include exception text: native errors can contain the complete argv.
     return failure(
       'Could not execute cURL. Check the system executable and temporary-file permissions.'

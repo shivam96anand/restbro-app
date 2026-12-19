@@ -57,11 +57,13 @@ export class TargetAdHocTemplates {
             <div class="body-type-selector">
               <label><input type="radio" name="target-body-type" value="none" checked> None</label>
               <label><input type="radio" name="target-body-type" value="json"> JSON</label>
+              <label style="display:none" id="target-multipart-label"><input type="radio" name="target-body-type" value="form-data"> Multipart (edit in API)</label>
               <label><input type="radio" name="target-body-type" value="raw"> Raw</label>
               <label><input type="radio" name="target-body-type" value="form-urlencoded"> Form URL Encoded</label>
             </div>
+            <pre class="body-editor" id="target-multipart-preview" style="display:none"></pre>
             <div id="target-body-monaco" class="loadtest-body-monaco" style="display: none;"></div>
-            <textarea id="target-request-body" class="body-editor" placeholder="Request body"></textarea>
+            <textarea style="display:none" id="target-request-body" class="body-editor" placeholder="Request body"></textarea>
           </div>
         </div>
       </div>
@@ -88,14 +90,14 @@ export class TargetAdHocTemplates {
 
   static getBearerAuthTemplate(): string {
     return `
-      <input type="text" placeholder="Token" class="auth-input" id="auth-token">
+      <input type="password" placeholder="Token" class="auth-input" id="auth-token">
     `;
   }
 
   static getApiKeyAuthTemplate(): string {
     return `
       <input type="text" placeholder="Key" class="auth-input" id="auth-key">
-      <input type="text" placeholder="Value" class="auth-input" id="auth-value">
+      <input type="password" placeholder="Value" class="auth-input" id="auth-value">
       <select class="auth-input" id="auth-location">
         <option value="header">Header</option>
         <option value="query">Query Parameter</option>
@@ -164,11 +166,11 @@ export class TargetAdHocTemplates {
 
         <div class="oauth-field">
           <label>Access Token</label>
-          <input type="text" id="target-oauth-access-token" placeholder="Optional access token">
+          <input type="password" id="target-oauth-access-token" placeholder="Optional access token">
         </div>
         <div class="oauth-field">
           <label>Refresh Token</label>
-          <input type="text" id="target-oauth-refresh-token" placeholder="Optional refresh token">
+          <input type="password" id="target-oauth-refresh-token" placeholder="Optional refresh token">
         </div>
         <div class="oauth-field">
           <label>Expires At</label>

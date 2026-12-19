@@ -15,7 +15,13 @@ export type CompareState = JsonCompareUIState;
 export type CompareOptions = JsonCompareOptions;
 
 export interface DiffRow {
+  /** RFC 6902 target in the left document. */
   path: string;
+  /** Original right-side pointer if an unordered array matched at another index. */
+  rightPath?: string;
+  /** Original JSON for values whose number tokens cannot round-trip through JS. */
+  leftSource?: string;
+  rightSource?: string;
   type: DiffChangeType;
   leftValue?: unknown;
   rightValue?: unknown;

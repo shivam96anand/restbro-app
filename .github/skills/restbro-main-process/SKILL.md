@@ -70,20 +70,23 @@ Existing behaviour you must not casually change:
   Variable precedence is **request > environment > folder chain (nearest
   ancestor wins) > globals**. Source-qualified references (`{{@env.name}}`, `{{@folder.name}}`, `{{@global.name}}`) select exactly that scope. Main and renderer share `src/shared/template-variables.ts`. Never override a user-supplied
   header; auto-set `Content-Type`/`Content-Length` only when absent.
-  Cancellation is keyed by request id. For standard HTTPS requests on Electron
-  26, `getRequestTlsOptions` uses the build's Mozilla CA snapshot. Preserve
-  explicit truststores, operator CA settings, hostname checks and proxy routing.
-- **OAuth** — `oauth.ts` owns shared exchanges and cancellation by request id;
-  `oauth-http.ts` owns credential encoding, validation, redaction, and the
-  30-second deadline (including response bodies); `oauth-flows.ts` owns browser
-  and device flows. Token requests support literal Basic auth (Postman),
-  form-body credentials, and RFC 6749 form-encoded Basic auth (the default for
-  older saved configs). Use the same method for refreshes as for new grants.
-  HTTPS client-credentials exchanges follow same-origin redirects on Chromium.
-  On Electron 26's optional-client-certificate handshake error before any
-  redirect or HTTP response, retry once through Node's verified TLS transport
-  only when Chromium resolves a direct proxy route. Keep the original abort
-  signal and deadline. The fallback sends credentials only to the original URL.
+  Cancellation is keyed by request id. `request-transport.ts` and
+  `request-proxy.ts` serve REST, SOAP, OAuth form exchanges and load tests.
+  Keep proxy TLS independent from the destination identity. Follow the system
+  route unless a manual proxy is configured. Preserve cancellation through CONNECT.
+- **Certificates** — `https-agent-cache.ts` combines bundled roots, extra roots,
+  optional OS trust and imported CAs. An explicit request truststore wins.
+  Client identities match the resolved host and port. Convert PFX to an identity
+  before loading it so unrelated certificates cannot change server trust.
+  Only a native confirmation permits a single unverified API send. It never
+  authorizes redirects, token exchanges, proxy connections or load tests.
+- **OAuth** — `oauth.ts` owns shared exchanges and cancellation by request id.
+  `oauth-http.ts` handles validation, redaction, credential encoding and the
+  deadline including response bodies. `oauth-flows.ts` owns browser and device
+  flows. Offer Basic header or request body. New Basic requests use literal
+  values. Preserve encoding on existing requests, including missing or
+  `headers` credentials that use form encoding. Keep refreshes consistent.
+  `oauth-transport.ts` only follows same-origin 307 and 308 redirects.
   `request-oauth.ts` prepares tokens for ordinary requests and
   load tests. Reuse valid tokens, renew expired/expiring tokens, and force one
   renewal on an API 401. Refresh-token rotation and token issue time must survive
@@ -95,8 +98,12 @@ Existing behaviour you must not casually change:
   owning request's latest fields.
 - **AI** (`ai-engine.ts`) — local LLM at `http://localhost:9999` only. Stream
   chunks over IPC. Enforce `AI_MAX_CONTEXT_CHARS`. Never call a third-party AI service.
-- **Load test** (`loadtest-engine.ts`) — token-bucket RPM; report p50/p95/p99 and
-  status distribution; cancellation must drain in-flight workers.
+- **Load testing** — `loadtest-ipc.ts` provides scoped `loadtest:context` and
+  `loadtest:history` reads. `loadtest-target.ts` resolves a single request snapshot.
+  `loadtest-engine.ts` owns one cancellable run, including OAuth and pending responses.
+  Report real HTTP statuses, latency and completion throughput separately from client
+  failures, cancellations and unsent work. Persist up to 50 redacted summaries.
+  CSV samples expire in memory after five minutes. PDF uses the retained summary.
 - **Mock server** (`mock-server/`) — lifecycle owned by main; the renderer only commands.
 
 ## 3. Persistence — `store-manager.ts`
@@ -104,7 +111,12 @@ Existing behaviour you must not casually change:
 Single file: `app.getPath('userData')/database.json`, mode `0600`, debounced
 500 ms writes, `flush()` on quit, rolling backups (max 5, auto every 24 h).
 
-To add persisted state:
+The main-only `certificateStore` is excluded from generic store IPC.
+Use `certificates:*` for summaries, file selection and changes. The native
+picker returns an opaque ID and basename. Keep private key material in main
+and protect it with OS-backed safe storage before persistence.
+
+To add renderer-visible persisted state:
 
 1. Add the field to `AppState` in `src/shared/types.ts`.
 2. Add a `default…` constant and include it in `defaultState`.
@@ -125,7 +137,8 @@ Rules:
   without per-response or cumulative body-size caps. Open tabs also preserve
   complete responses, including REST/SOAP stashes. Enforce history count in
   `sanitizeUpdatesForPersistence()` on both writes and loads. JSON Compare
-  remains capped at 256 KB/side. On first install or upgrade, enable Ignore array
+  preserves both drafts in full and keeps legacy truncation warnings until
+  the affected input is replaced. On first install or upgrade, enable Ignore array
   order and persist `jsonCompareUIState.arrayOrderDefaultApplied`. Once set,
   restore the saved preference and differences pane height.
 - Deleting or overwriting collections/requests requires explicit user confirmation.
@@ -143,7 +156,7 @@ Rules:
 - Validate any renderer-supplied id used in a path (see `restoreBackup`'s
   `/[\/\\]|\.\./` guard).
 - **Never log or return secrets.** Use `redactHeaders` / `isSensitiveHeader`
-  from `src/shared/redact.ts` (and `redact-snippet.ts` for generated cURL)
+  from `src/shared/redact.ts` (and `curl-display.ts` when building shareable commands)
   instead of `JSON.stringify(headers)`. This covers Authorization, cookies,
   tokens, API keys, client secrets, JKS passwords, private keys.
 - No telemetry, analytics, crash-reporting SaaS, or remotely loaded code.
@@ -170,13 +183,28 @@ migrations, sanitizers, backup retention), `approved-paths.ts`,
 `src/shared/redact.ts`, or `window-manager.ts` security flags. If a rule here
 no longer matches the code, the code wins — fix the skill.
 
-Notepad uses an All Files picker, including scripts and unknown extensions. File associations include shell scripts and a fallback file association; byte decoding and the existing binary/size checks remain in `notepad-file-read.ts`.
+### Notepad files and quit
+
+Keep the All Files picker and file associations for scripts and unknown
+extensions. The isolated preload obtains file paths from trusted drop events
+via `webUtils.getPathForFile`. Only the main frame can approve them on
+`notepad:drop`. Never expose the approval method to page code.
+
+`src/shared/notepad.d.ts` carries encoding and disk revision metadata.
+`notepad-file-read.ts` checks text encoding, binary input and size.
+`notepad-file-save.ts` checks approval, open destinations and disk revisions
+before replacing a file. Retain those checks on Save As and restored sessions.
+
+Register the quit listener before lazy initialization. An outstanding
+`notepad:quit-pending` decision waits for the user's choice. Both window
+close and app quit require the renderer's approval and a successful final
+session flush. Keep the database writes serialized.
 
 
 ### cURL tab exception to the Node transport
 
 `curl-executor.ts` launches the fixed system cURL binary with `shell: false`.
-Keep `curl/options.ts` an explicit allowlist: HTTP(S), one URL, inline data only.
+Keep `src/shared/curl/options.ts` an explicit allowlist: HTTP(S), one URL, inline data only.
 Do not allow local file/config/output flags or replace the allowlist with native
 pass-through. Keep `--disable` first to suppress curlrc, enforce HTTP(S) redirect
 protocols, cap captured output, sanitize native diagnostics, and remove private
@@ -184,3 +212,10 @@ temporary headers after every outcome. `cancelAllCurl()` waits for process and
 temporary-file cleanup during app shutdown. Ordinary API requests keep the Node
 transport. Adding a supported option requires checking its file/network side
 effects and extending the native parity and boundary tests.
+
+The cURL bridge uses the contract in `src/shared/curl.d.ts`. Keep command
+validation in main even though Pin shares the parser. Route execution and
+cancellation through `curl/owner.ts` to scope native transfers to the initiating
+document. Clean up the private seekable response file used for retries along
+with the temporary headers. Maintain the original decoded text independently
+of the formatted display and expose a notice for binary responses.

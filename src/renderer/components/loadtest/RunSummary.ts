@@ -1,24 +1,11 @@
-interface LoadTestSummary {
-  runId: string;
-  totalPlanned: number;
-  sent: number;
-  completed: number;
-  success: number;
-  error: number;
-  codeCounts: Record<string, number>;
-  minMs: number;
-  maxMs: number;
-  avgMs: number;
-  p50: number;
-  p95: number;
-  p99: number;
-  throughputRps: number;
-  wallTimeMs: number;
-  startedAt: number;
-  finishedAt: number;
-}
+import type { LoadTestSummary } from '../../../shared/types';
+import {
+  escapeReportText,
+  responseRate,
+} from '../../../shared/loadtest-report';
 
 export class RunSummary {
+  private expiryTimer?: number;
   private container: HTMLElement | null = null;
   private summary: LoadTestSummary | null = null;
 
@@ -30,19 +17,59 @@ export class RunSummary {
   render(
     container: HTMLElement,
     summary: LoadTestSummary,
-    options: { showExports?: boolean } = {}
+    sessionRun: boolean
   ): void {
+    this.destroy();
     this.container = container;
     this.summary = summary;
-    const showExports = options.showExports !== false;
-
-    const successRate =
-      summary.completed > 0
-        ? ((summary.success / summary.completed) * 100).toFixed(1)
-        : '0.0';
+    const latency = (value: number): string =>
+      summary.responses === 0 ? '—' : value.toFixed(0) + ' ms';
+    const missed = summary.unsent ?? summary.totalPlanned - summary.sent;
+    const metrics: Record<string, number | string> = {
+      Planned: summary.totalPlanned,
+      Sent: summary.sent,
+      Unsent: missed,
+      Settled: summary.completed,
+      'HTTP responses': summary.responses ?? summary.completed,
+      'HTTP success': responseRate(summary),
+      'HTTP throughput': summary.throughputRps.toFixed(2) + ' RPS',
+      Cancelled: summary.cancelled ?? 0,
+      Successful: summary.success,
+      'HTTP errors': (summary.responses ?? summary.completed) - summary.success,
+      'Client failures': Object.values(summary.failures ?? {}).reduce(
+        (sum, n) => sum + n,
+        0
+      ),
+      'Total errors': summary.error,
+    };
+    const timings = {
+      Minimum: summary.minMs,
+      Average: summary.avgMs,
+      Maximum: summary.maxMs,
+      P50: summary.p50,
+      P95: summary.p95,
+      P99: summary.p99,
+    };
+    const cards = (values: Record<string, number | string>): string =>
+      Object.entries(values)
+        .map(
+          ([name, value]) =>
+            `<div class="metric-card"><div class="metric-label">${escapeReportText(name)}</div><div class="metric-value">${escapeReportText(value.toLocaleString())}</div></div>`
+        )
+        .join('');
+    const problems = Object.entries(summary.failures ?? {})
+      .map(([reason, count]) => escapeReportText(reason) + ' ' + Number(count))
+      .join(' · ');
+    const explanation =
+      summary.outcome === 'incomplete'
+        ? missed +
+          ' requests were unsent when the send window closed. The concurrency limit was reached.'
+        : summary.outcome === 'failed'
+          ? 'Authorization failed. Check the token and client settings.'
+          : '';
     const startTime = new Date(summary.startedAt).toLocaleString();
     const endTime = new Date(summary.finishedAt).toLocaleString();
-    const duration = this.formatDuration(summary.wallTimeMs / 1000);
+    const duration = (summary.wallTimeMs / 1000).toFixed(2) + ' s';
 
     container.innerHTML = `
       <div class="load-test-summary">
@@ -61,74 +88,19 @@ export class RunSummary {
               <span class="info-value">${duration}</span>
             </div>
           </div>
-          ${
-            showExports
-              ? `<div class="summary-actions">
+          <div class="summary-actions">
             <button id="export-csv-btn" class="btn btn-secondary">Export CSV</button>
             <button id="export-pdf-btn" class="btn btn-secondary">Export PDF</button>
-          </div>`
-              : ''
-          }
+          </div>
         </div>
-
+        <small id="sample-expiry" role="status"></small>
+        ${explanation ? `<p role="status">${explanation}</p>` : ''}
         <div class="metrics-section">
-          <h3>Performance Metrics</h3>
-          <div class="metrics-grid">
-            <div class="metric-card">
-              <div class="metric-label">Total Planned</div>
-              <div class="metric-value">${summary.totalPlanned.toLocaleString()}</div>
-            </div>
-            <div class="metric-card">
-              <div class="metric-label">Completed</div>
-              <div class="metric-value">${summary.completed.toLocaleString()}</div>
-            </div>
-            <div class="metric-card">
-              <div class="metric-label">Success Rate</div>
-              <div class="metric-value">${successRate}%</div>
-            </div>
-            <div class="metric-card">
-              <div class="metric-label">Throughput</div>
-              <div class="metric-value">${summary.throughputRps.toFixed(1)} RPS</div>
-            </div>
-          </div>
-
-          <div class="metrics-grid">
-            <div class="metric-card">
-              <div class="metric-label">Min Latency</div>
-              <div class="metric-value">${summary.minMs.toFixed(0)}ms</div>
-            </div>
-            <div class="metric-card">
-              <div class="metric-label">Average Latency</div>
-              <div class="metric-value">${summary.avgMs.toFixed(0)}ms</div>
-            </div>
-            <div class="metric-card">
-              <div class="metric-label">P95 Latency</div>
-              <div class="metric-value">${summary.p95.toFixed(0)}ms</div>
-            </div>
-            <div class="metric-card">
-              <div class="metric-label">P99 Latency</div>
-              <div class="metric-value">${summary.p99.toFixed(0)}ms</div>
-            </div>
-          </div>
-
-          <div class="metrics-grid">
-            <div class="metric-card">
-              <div class="metric-label">P50 Latency</div>
-              <div class="metric-value">${summary.p50.toFixed(0)}ms</div>
-            </div>
-            <div class="metric-card">
-              <div class="metric-label">Max Latency</div>
-              <div class="metric-value">${summary.maxMs.toFixed(0)}ms</div>
-            </div>
-            <div class="metric-card">
-              <div class="metric-label">Successful</div>
-              <div class="metric-value">${summary.success.toLocaleString()}</div>
-            </div>
-            <div class="metric-card">
-              <div class="metric-label">Errors</div>
-              <div class="metric-value">${summary.error.toLocaleString()}</div>
-            </div>
-          </div>
+          <h3>Delivery</h3>
+          <div class="metrics-grid">${cards(metrics)}</div>
+          ${problems ? `<p>Client failures · ${problems}</p>` : ''}
+          <h3>HTTP response latency</h3>
+          <div class="metrics-grid">${cards(Object.fromEntries(Object.entries(timings).map(([name, ms]) => [name, latency(ms)])))}</div>
         </div>
 
         <div class="status-codes-section">
@@ -140,6 +112,27 @@ export class RunSummary {
       </div>
     `;
 
+    const button =
+      container.querySelector<HTMLButtonElement>('#export-csv-btn')!;
+    const help = container.querySelector<HTMLElement>('#sample-expiry')!;
+    const expire = (): void => {
+      button.disabled = true;
+      help.textContent =
+        'CSV samples are unavailable. PDF summaries remain available in History.';
+    };
+    const expiry = summary.samplesExpireAt ?? 0;
+    const remaining = expiry - Date.now();
+    if (summary.completed === 0) {
+      button.disabled = true;
+      help.textContent =
+        'No samples were collected. A PDF summary is available.';
+    } else if (sessionRun && remaining > 0) {
+      help.textContent =
+        'CSV available until ' +
+        new Date(expiry).toLocaleTimeString() +
+        ' in this session. PDF summaries stay in History.';
+      this.expiryTimer = window.setTimeout(expire, remaining);
+    } else expire();
     this.setupEventListeners();
   }
 
@@ -156,7 +149,7 @@ export class RunSummary {
         const statusClass = this.getStatusClass(code);
         return `
         <div class="status-code-item ${statusClass}">
-          <div class="status-code">${code}</div>
+          <div class="status-code">${escapeReportText(code)}</div>
           <div class="status-count">${count.toLocaleString()}</div>
         </div>
       `;
@@ -193,17 +186,9 @@ export class RunSummary {
     });
   }
 
-  private formatDuration(seconds: number): string {
-    if (seconds < 60) {
-      return `${Math.round(seconds)}s`;
-    } else if (seconds < 3600) {
-      const minutes = Math.floor(seconds / 60);
-      const remainingSeconds = Math.round(seconds % 60);
-      return `${minutes}m ${remainingSeconds}s`;
-    } else {
-      const hours = Math.floor(seconds / 3600);
-      const remainingMinutes = Math.floor((seconds % 3600) / 60);
-      return `${hours}h ${remainingMinutes}m`;
-    }
+  destroy(): void {
+    window.clearTimeout(this.expiryTimer);
+    this.container = null;
+    this.summary = null;
   }
 }

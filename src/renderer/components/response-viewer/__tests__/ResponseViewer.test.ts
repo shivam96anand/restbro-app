@@ -2,6 +2,7 @@
  * @vitest-environment jsdom
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { PrettyJsonLayout } from '../pretty-json-layout';
 import { ResponseTextClient } from '../response-text-client';
 import { ResponseViewer } from '../ResponseViewer';
 
@@ -48,6 +49,15 @@ if (typeof URL.revokeObjectURL === 'undefined') {
   URL.revokeObjectURL = vi.fn();
 }
 
+// CodeMirror measures visible text on the next animation frame. jsdom
+// implements Range but has no layout engine to provide these measurements.
+if (!Range.prototype.getClientRects) {
+  Object.defineProperties(Range.prototype, {
+    getClientRects: { configurable: true, value: () => [] },
+    getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
+  });
+}
+
 describe('ResponseViewer', () => {
   let container: HTMLElement;
   let viewer: ResponseViewer;
@@ -68,6 +78,108 @@ describe('ResponseViewer', () => {
       expect(container.querySelector('#response-headers')).toBeTruthy();
       expect(container.querySelector('#response-cookies')).toBeTruthy();
       expect(container.querySelector('#response-meta')).toBeTruthy();
+    });
+  });
+
+  describe('certificate failures', () => {
+    const diagnostics = {
+      error: 'Network Error',
+      code: 'SELF_SIGNED_CERT_IN_CHAIN',
+      details: '<img src=x onerror=alert(1)>',
+      certificate: { issuer: 'Untrusted issuer text' },
+    };
+    const failure = {
+      status: 495,
+      statusText: 'Untrusted Certificate Chain',
+      certificateError: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(diagnostics),
+      time: 30,
+      size: 160,
+      timestamp: 1,
+    };
+    const banner = (): HTMLElement | null =>
+      container.querySelector('.response-certificate-banner');
+
+    it('opens settings from fullscreen without copying diagnostics into the banner or event', async () => {
+      container.className = 'response-panel';
+      await viewer.displayResponse(failure);
+      const notice = banner()!;
+      expect(notice.nextElementSibling?.id).toBe('response-body');
+      expect(notice.textContent).toContain('server certificate');
+      expect(notice.textContent).not.toContain(diagnostics.details);
+      expect(notice.textContent).not.toContain(diagnostics.certificate.issuer);
+      expect(notice.querySelector('img')).toBeNull();
+      expect(JSON.parse(viewer.getJsonText()!)).toEqual(diagnostics);
+      await viewer.setViewMode('raw');
+      expect(viewer.getJsonText()).toBe(failure.body);
+      expect(banner()).toBe(notice);
+      viewer.openFullscreen();
+      expect(document.querySelector('.json-fullscreen-modal')).toBeTruthy();
+      const open = vi.fn();
+      document.addEventListener('open-certificate-settings', open, {
+        once: true,
+      });
+      const button = notice.querySelector('button')!;
+      expect(button.textContent).toBe('Security & Certificates');
+      button.click();
+      expect(open).toHaveBeenCalledOnce();
+      expect(open.mock.calls[0][0].detail).toBeNull();
+      expect(document.querySelector('.json-fullscreen-modal')).toBeNull();
+      viewer.destroy();
+      expect(banner()).toBeNull();
+    });
+
+    it.each([
+      ['CERT_HAS_EXPIRED', 'expired'],
+      ['ERR_TLS_CERT_ALTNAME_INVALID', 'request URL'],
+      ['ERR_SSL_SSLV3_ALERT_BAD_CERTIFICATE', 'client certificate'],
+    ])('offers specific guidance for %s', async (code, guidance) => {
+      await viewer.displayResponse({
+        ...failure,
+        body: JSON.stringify({
+          error: 'Network Error',
+          code,
+          details: 'reason',
+        }),
+      });
+      expect(banner()?.textContent).toContain(guidance);
+      viewer.destroy();
+    });
+
+    it('replaces the banner on a new failure and removes it on a response change or clear', async () => {
+      await viewer.displayResponse(failure);
+      await viewer.displayResponse({
+        ...failure,
+        body: JSON.stringify({
+          ...diagnostics,
+          code: 'ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED',
+        }),
+      });
+      expect(
+        container.querySelectorAll('.response-certificate-banner')
+      ).toHaveLength(1);
+      expect(banner()?.textContent).toContain('client certificate');
+      await viewer.displayResponse({ ...failure, status: 200, body: '{}' });
+      expect(banner()).toBeNull();
+      await viewer.displayResponse(failure);
+      viewer.clear();
+      expect(banner()).toBeNull();
+      viewer.destroy();
+    });
+
+    it.each([
+      { certificateError: undefined },
+      { truncated: true },
+      { body: 'null' },
+      { body: 'invalid json' },
+      { body: JSON.stringify({ ...diagnostics, code: [] }) },
+      { body: JSON.stringify({ ...diagnostics, error: 'Remote error' }) },
+      { body: JSON.stringify({ ...diagnostics, details: null }) },
+    ])('ignores remote or malformed 495 responses %j', async (override) => {
+      await viewer.displayResponse({ ...failure, ...override });
+      expect(banner()).toBeNull();
+      viewer.destroy();
     });
   });
 
@@ -322,6 +434,59 @@ describe('large, single-line inventory responses', () => {
     }
   });
 
+  it('renders, folds, restores and releases a large Pretty response without mounting Monaco', async () => {
+    const body = '[\n' + '  {"id":1},\n'.repeat(180000) + '  {"id":2}\n]';
+    const capture = response(body);
+    viewer.setRequestId('inventory');
+    await viewer.displayResponse(capture);
+    await viewer.setViewMode('pretty');
+    const host = container.querySelector('.pretty-json-editor')!;
+    expect(host).toBeTruthy();
+    expect(host.querySelectorAll('.cm-line').length).toBeLessThan(300);
+    expect(host.querySelector('.raw-response-key')?.textContent).toBe('"id"');
+    expect(viewer.getJsonText()).toMatch(/"id": 2\s*}\s*]$/);
+    expect(viewer.canFold()).toBe(true);
+    viewer.collapseAll();
+    expect(host.querySelector('.cm-foldPlaceholder')).toBeTruthy();
+    const snapshot = viewer.captureMonacoViewState()!;
+    viewer.suspendPrettyView();
+    viewer.setRequestId('small');
+    await viewer.displayResponse(response('{"small":true}', 2));
+    viewer.setRequestId('inventory');
+    await viewer.displayResponse(capture);
+    expect(container.querySelector('.pretty-json-editor')).toBe(host);
+    expect(host.querySelector('.cm-foldPlaceholder')).toBeTruthy();
+    viewer.expandAll();
+    expect(host.querySelector('.cm-foldPlaceholder')).toBeNull();
+    viewer.toggleMonacoSearch();
+    expect(
+      host.querySelector<HTMLElement>('.floating-search-bar')?.style.display
+    ).toBe('flex');
+    viewer.search('"id": 2');
+    await vi.waitFor(() =>
+      expect(viewer.getSearchInfo()).toEqual({ total: 1, current: 1 })
+    );
+    viewer.clearSearch();
+    expect(
+      host.querySelector<HTMLElement>('.floating-search-bar')?.style.display
+    ).toBe('none');
+    viewer.suspendPrettyView();
+    document.dispatchEvent(
+      new CustomEvent('tabs-changed', { detail: { tabs: [] } })
+    );
+    expect(host.querySelector('.cm-editor')).toBeNull();
+    await viewer.displayResponse(capture);
+    expect(viewer.getViewMode()).toBe('raw');
+    viewer.setMonacoViewStateSelection(
+      'inventory',
+      snapshot.responseTimestamp,
+      snapshot.viewState
+    );
+    await viewer.setViewMode('pretty');
+    expect(container.querySelector('.cm-foldPlaceholder')).toBeTruthy();
+    viewer.destroy();
+  });
+
   it('remembers switching a large response back to Raw when it reopens', async () => {
     const payload = { ...response('{"value":42}'), size: 3 * 1024 * 1024 };
     await viewer.displayResponse(payload);
@@ -474,6 +639,29 @@ describe('large, single-line inventory responses', () => {
     document.dispatchEvent(escape);
     expect(escape.defaultPrevented).toBe(false);
     viewer.destroy();
+  });
+
+  it('cancels the large layout when the viewer is destroyed during preparation', async () => {
+    const capture = response(
+      JSON.stringify({ data: 'a'.repeat(2 * 1024 * 1024) })
+    );
+    await viewer.displayResponse(capture);
+    const prepare = vi
+      .spyOn(PrettyJsonLayout, 'prepare')
+      .mockImplementationOnce(async (_, current) => {
+        viewer.destroy();
+        expect(current()).toBe(false);
+        return null;
+      });
+    try {
+      await viewer.setViewMode('pretty');
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(
+        container.querySelector('.cm-editor, .response-json-host')
+      ).toBeNull();
+    } finally {
+      prepare.mockRestore();
+    }
   });
 
   it('discards a pending Pretty Print when a different response arrives', async () => {

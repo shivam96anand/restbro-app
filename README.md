@@ -51,6 +51,38 @@ Restbro combines the best features of tools like Postman and Insomnia with power
   - Token expiration tracking
   - Secure auth window handling
 
+Choose **Send as Basic Auth header** or **Send client credentials in body**
+under Client Authentication. New Basic configurations use the original UTF-8
+values. Existing requests keep their saved encoding, including during refresh.
+
+### HTTPS and client certificates
+
+Restbro verifies HTTPS by default for REST, SOAP, OAuth token requests and load
+tests. It uses bundled public roots plus the operating system’s trusted
+certificates. Restart Restbro after changing the system trust store. An explicit
+request truststore still takes precedence. HTTP and HTTPS proxies use the system
+route unless an explicit proxy is configured. A proxy-only route that requires
+SOCKS is unsupported.
+
+If a connection fails, open **Security & Certificates** from the response or
+from **Settings**. The certificate error shows the host and, when available,
+the issuer, validity dates and SHA-256 fingerprint.
+
+- For a private issuer or company proxy, confirm the CA with your administrator.
+  Import a trusted CA in PEM, CRT, CER or JKS format. This affects Restbro’s
+  request engine across workspaces. Remove it from the same panel.
+- For mutual TLS, add a client certificate for one exact host and port. Use a
+  PEM certificate and key, a PFX/P12 file, or a JKS keystore containing one
+  identity. This panel stores identities using OS encryption. Reimport them
+  if you move your database to a different device or user account.
+- For local development, the **Send** menu offers **Send without TLS
+  verification…**. Confirm the resolved host before sending. Interception can
+  expose credentials. This applies to one HTTPS request, skips redirects and
+  leaves OAuth, proxies, scheduled sends and load tests verified.
+
+The interactive authorization window uses browser trust. Native cURL uses its
+own certificate and proxy configuration.
+
 ### 🌍 Environments & Variables
 
 - **Multiple Environments**: Create and switch between different environments
@@ -188,7 +220,7 @@ Restbro combines the best features of tools like Postman and Insomnia with power
 
 ### Prerequisites
 
-- **Node.js**: Version 18 or higher
+- **Node.js**: Version 24 recommended (22.12 minimum for Electron). The TLS integration tests use the OpenSSL command line.
 - **npm**: Latest version
 - **(Optional) Local LLM Server**: For AI features, run a compatible server at `http://localhost:9999` (Qwen 2.5 7B recommended)
 
@@ -231,7 +263,7 @@ This will:
 ### Build Commands
 
 - `npm run build` - Build all processes (main, preload, renderer)
-- `npm run build:main` - Build the main process and package the build runtime’s public Mozilla CA certificates for HTTPS requests
+- `npm run build:main` - Build the main process. The pinned Electron runtime supplies the bundled public roots.
 - `npm run build:preload` - Build preload script only
 - `npm run build:renderer` - Build renderer process only
 - `npm run clean` - Remove all build artifacts
@@ -461,7 +493,7 @@ src/
 
 ### Technology Stack
 
-- **Runtime**: Electron 26+, Node.js 18+
+- **Runtime**: Electron 45 with Node.js 24
 - **Language**: TypeScript (strict mode)
 - **UI**: Vanilla TypeScript + React (isolated islands)
 - **Editors**: Monaco Editor, CodeMirror

@@ -275,6 +275,9 @@
 }
 
 .notepad-context-menu {
+  box-sizing: border-box;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   position: fixed;
   background: linear-gradient(
     135deg,
@@ -332,14 +335,30 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 9998;
+  z-index: 10000;
 }
 
 .notepad-modal.hidden {
   display: none;
 }
 
+#notepad-rename-input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px;
+  margin-bottom: 14px;
+  border-radius: 6px;
+  color: var(--text-primary);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+}
+
+.notepad-modal [hidden] {
+  display: none;
+}
+
 .notepad-modal-content {
+  overflow-wrap: anywhere;
   background: #16191f;
   border: 1px solid var(--border-color);
   border-radius: 10px;
@@ -628,6 +647,8 @@ body.notepad-resizing {
 // ── Settings menu popover ────────────────────────────────────────────────
 .notepad-settings-host { position: relative; }
 .notepad-settings-menu {
+  box-sizing: border-box;
+  overflow-y: auto;
   position: fixed;
   z-index: 1000;
   min-width: 280px;

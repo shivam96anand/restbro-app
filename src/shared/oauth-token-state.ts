@@ -43,9 +43,8 @@ export function getOAuthTokenState(
   const expiresAt = config.expiresAt
     ? Date.parse(config.expiresAt)
     : Number.NaN;
-  // A token pasted by hand or carried in from a Postman/Insomnia import has no
-  // expiry. Its lifetime is unknowable, so reuse it instead of re-running the
-  // grant on every single send.
+  // Pasted and imported tokens may lack expiry metadata. Reuse them to avoid
+  // running the grant on every send.
   if (!Number.isFinite(expiresAt)) return 'reusable';
 
   const now = options.now ?? Date.now();

@@ -163,8 +163,22 @@
     border-radius: 6px;
     cursor: pointer;
 
-    &:hover {
+    &:hover:not(:disabled) {
       background: rgba(var(--primary-color-rgb), 0.08);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--primary-color);
+      outline-offset: -2px;
+    }
+
+    &:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    &--warning .send-options-menu__action-label {
+      color: var(--warning-color);
     }
   }
 

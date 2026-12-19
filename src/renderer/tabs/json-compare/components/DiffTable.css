@@ -281,7 +281,7 @@
 
 .diff-table-list-viewport {
   flex: 1;
-  min-height: 0;
+  min-height: 60px;
   overflow: hidden;
 }
 
@@ -410,6 +410,11 @@
 
 /* Expanded details panel above the list */
 .diff-details-panel {
+  box-sizing: border-box;
+  flex: 0 1 auto;
+  max-height: 45%;
+  min-height: 0;
+  overflow: auto;
   background: rgba(0, 0, 0, 0.45);
   border-bottom: 1px solid rgba(255, 255, 255, 0.05);
   padding: 10px 14px;
@@ -419,6 +424,7 @@
 }
 
 .diff-details-header {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -453,6 +459,8 @@
 }
 
 .diff-details-body {
+  min-height: 0;
+  overflow: auto;
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
@@ -481,8 +489,7 @@
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-primary);
-  max-height: 240px;
-  overflow: auto;
+  overflow: visible;
   white-space: pre-wrap;
   word-break: break-word;
 }

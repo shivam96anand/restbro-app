@@ -6,7 +6,10 @@ import { MonacoXmlEditor } from '../request/MonacoXmlEditor';
 import { parseXml, prettyPrintXml } from '../request/soap-xml-helpers';
 import { expandResponsePanel } from './fullscreen-response';
 import { openFullscreenXml } from './fullscreen-xml';
+import { createCertificateBanner } from './certificate-banner';
 import { BodyStats } from './response-text';
+import { LargeJsonEditor } from './LargeJsonEditor';
+import { PrettyJsonLayout } from './pretty-json-layout';
 import { PrettyResponseCache } from './pretty-response-cache';
 import {
   BACKGROUND_TEXT_THRESHOLD,
@@ -30,7 +33,7 @@ export class ResponseViewer {
   private static readonly JSON_SNIFF_LIMIT_BYTES = 256 * 1024;
 
   private container: HTMLElement;
-  private monacoEditor: MonacoJsonEditor | null = null;
+  private jsonEditor: MonacoJsonEditor | LargeJsonEditor | null = null;
   private monacoXmlEditor: MonacoXmlEditor | null = null;
   private currentFormatter: 'json' | 'xml' | 'plain' | null = null;
   private textClient: ResponseTextClient | null = null;
@@ -44,10 +47,19 @@ export class ResponseViewer {
   private readonly prunePrettyViews = (event: Event): void => {
     const tabs = (event as CustomEvent<{ tabs?: { id: string }[] }>).detail
       ?.tabs;
-    if (tabs) this.prettyCache.keepTabs(new Set(tabs.map((tab) => tab.id)));
+    if (!tabs) return;
+    const open = new Set(tabs.map((tab) => tab.id));
+    this.prettyCache.keepTabs(open);
+    for (const id of this.largeJsonPrettySelections.keys()) {
+      if (!open.has(id)) this.largeJsonPrettySelections.delete(id);
+    }
+    for (const id of this.monacoViewStateSelections.keys()) {
+      if (!open.has(id)) this.monacoViewStateSelections.delete(id);
+    }
   };
   private modeRevision = 0;
   private closeFullscreen?: () => void;
+  private certificateBanner?: HTMLElement;
   private detectedJsonBody = false;
   private currentSoapFault = false;
   private currentRequestId: string = 'default';
@@ -117,13 +129,13 @@ export class ResponseViewer {
     | undefined {
     if (
       this.currentFormatter !== 'json' ||
-      !this.monacoEditor ||
+      !this.jsonEditor ||
       typeof this.currentResponseTimestamp !== 'number'
     ) {
       return undefined;
     }
 
-    const viewState = this.monacoEditor.saveViewState();
+    const viewState = this.jsonEditor.saveViewState();
     if (!viewState) return undefined;
 
     const serializableViewState = viewState as unknown as Record<
@@ -183,12 +195,12 @@ export class ResponseViewer {
 
   public suspendPrettyView(): void {
     const host = this.container.querySelector<HTMLElement>(
-      '#response-monaco-json-container'
+      '#response-body > .response-json-host'
     );
     if (
       !this.textClient ||
       !this.bodyStats ||
-      !this.monacoEditor ||
+      !this.jsonEditor ||
       !host ||
       !this.formattedJson ||
       this.currentRawBody === null ||
@@ -198,6 +210,7 @@ export class ResponseViewer {
     )
       return;
     this.clearJsonPathTracking();
+    const restoreScroll = this.textEditor()?.preserveScroll();
     host.remove();
     this.prettyCache.store(`${this.displayedMode}:${this.currentRequestId}`, {
       tabId: this.currentRequestId,
@@ -207,10 +220,11 @@ export class ResponseViewer {
       formatted: this.formattedJson,
       stats: this.bodyStats,
       large: this.largeBody,
-      editor: this.monacoEditor,
+      editor: this.jsonEditor,
       host,
+      restoreScroll,
     });
-    this.monacoEditor = null;
+    this.jsonEditor = null;
     this.textClient = null;
   }
 
@@ -236,6 +250,15 @@ export class ResponseViewer {
     this.updateResponseCookies(response);
     this.updateResponseMeta(response);
     this.updateTruncationBanner(response);
+    this.certificateBanner?.remove();
+    this.certificateBanner = createCertificateBanner(response, () => {
+      this.closeFullscreen?.();
+      document.dispatchEvent(new CustomEvent('open-certificate-settings'));
+    });
+    if (this.certificateBanner)
+      this.container
+        .querySelector('#response-body')
+        ?.before(this.certificateBanner);
     const cached = this.prettyCache.take(
       `${requestMode}:${this.currentRequestId}`,
       response.timestamp,
@@ -256,10 +279,10 @@ export class ResponseViewer {
         this.currentSoapFault = false;
         this.updateSoapFaultBadge(false);
         this.formattedJson = cached.formatted;
-        this.monacoEditor = cached.editor;
+        this.jsonEditor = cached.editor;
         host.replaceChildren(cached.host);
-        cached.editor.getEditor()?.layout();
-        this.tryRestoreMonacoViewState();
+        // Keep the live folds and selection. Only restore the scroll container.
+        cached.restoreScroll?.();
         this.bodyStats = cached.stats;
         this.emitModeChanged();
         this.afterBodyRendered();
@@ -386,7 +409,7 @@ export class ResponseViewer {
         if (client !== this.textClient) return;
         if (formatted != null) {
           this.formattedJson = formatted;
-          this.setupJsonViewer(bodyElement, formatted);
+          if (!(await this.setupJsonViewer(bodyElement, formatted))) return;
           this.emitModeChanged();
           return;
         }
@@ -416,7 +439,7 @@ export class ResponseViewer {
         this.formattedJson = formatted;
         this.currentFormatter = 'json';
         this.detectedJsonBody = true;
-        this.setupJsonViewer(bodyElement, formatted);
+        if (!(await this.setupJsonViewer(bodyElement, formatted))) return;
         this.updateSoapFaultBadge(false);
         this.emitModeChanged();
         return;
@@ -476,25 +499,49 @@ export class ResponseViewer {
     });
   }
 
-  private setupJsonViewer(container: HTMLElement, formatted: string): void {
+  private async setupJsonViewer(
+    container: HTMLElement,
+    formatted: string
+  ): Promise<boolean> {
+    const client = this.textClient;
+    if (!client) return false;
+    const revision = this.modeRevision;
+    const current = (): boolean =>
+      client === this.textClient && revision === this.modeRevision;
+    const layout =
+      formatted.length >= ResponseViewer.LARGE_BODY_THRESHOLD_BYTES
+        ? await PrettyJsonLayout.prepare(formatted, current)
+        : null;
+    if (!current()) return false;
     this.disposeEditors();
     const host = document.createElement('div');
-    host.id = 'response-monaco-json-container';
+    host.className = 'response-json-host';
+    if (!layout) host.id = 'response-monaco-json-container';
     host.style.cssText = 'width:100%;height:100%;min-height:0;';
     container.replaceChildren(host);
     try {
-      this.monacoEditor = new MonacoJsonEditor({
-        container: host,
-        value: formatted,
-        onChange: () => {},
-        readOnly: true,
-        toggleFindShortcut: true,
-      });
-      this.tryRestoreMonacoViewState();
+      this.jsonEditor = layout
+        ? new LargeJsonEditor(
+            host,
+            layout,
+            client,
+            this.wordWrap,
+            this.fontSize
+          )
+        : new MonacoJsonEditor({
+            container: host,
+            value: formatted,
+            onChange: (): void => {},
+            readOnly: true,
+            wordWrap: this.wordWrap,
+            toggleFindShortcut: true,
+          });
+      this.tryRestoreJsonViewState();
     } catch {
       this.setupRawView(container, this.currentRawBody ?? formatted);
       this.viewMode = 'raw';
     }
+    return true;
   }
 
   private setupRawView(container: HTMLElement, content: string): void {
@@ -942,16 +989,15 @@ export class ResponseViewer {
     targetSection?.classList.add('active');
   }
 
-  /**
-   * The Monaco instance backing the body on screen. Only one of the two is ever
-   * live (both are disposed before a new body renders), and both are null in
-   * raw/plain view — callers fall back to DOM scrolling then.
-   */
-  private activeEditor(): MonacoJsonEditor | MonacoXmlEditor | null {
-    return this.monacoEditor ?? this.monacoXmlEditor;
+  private activeEditor():
+    | MonacoJsonEditor
+    | LargeJsonEditor
+    | MonacoXmlEditor
+    | null {
+    return this.jsonEditor ?? this.monacoXmlEditor;
   }
 
-  /** Open Monaco's native find widget (single unified search bar) */
+  /** Open the find widget of the editor currently on screen. */
   public triggerMonacoSearch(): void {
     (this.rawEditor ?? this.activeEditor())?.triggerFind();
   }
@@ -960,34 +1006,39 @@ export class ResponseViewer {
     (this.rawEditor ?? this.activeEditor())?.toggleFind();
   }
 
+  private textEditor(): RawResponseEditor | null {
+    return this.jsonEditor instanceof LargeJsonEditor
+      ? this.jsonEditor
+      : this.rawEditor;
+  }
+
   public search(query: string): void {
-    if (this.rawEditor) this.rawEditor.search(query);
+    const text = this.textEditor();
+    if (text) text.search(query);
     else this.activeEditor()?.triggerFind();
   }
 
   public navigateSearch(direction: number): void {
-    if (this.rawEditor) {
-      void this.rawEditor.navigate(direction);
+    const editor = this.rawEditor ?? this.activeEditor();
+    if (editor instanceof RawResponseEditor) {
+      void editor.navigate(direction);
       return;
     }
     const action =
       direction > 0
         ? 'editor.action.nextMatchFindAction'
         : 'editor.action.previousMatchFindAction';
-    void this.activeEditor()?.getEditor()?.getAction(action)?.run();
+    void editor?.getEditor()?.getAction(action)?.run();
   }
 
   public getSearchInfo(): { total: number; current: number } {
-    return this.rawEditor?.getSearchInfo() ?? { total: 0, current: 0 };
+    return this.textEditor()?.getSearchInfo() ?? { total: 0, current: 0 };
   }
 
   public clearSearch(): void {
-    if (this.rawEditor) this.rawEditor.clearSearch();
-    else
-      void this.activeEditor()
-        ?.getEditor()
-        ?.getAction('closeFindWidget')
-        ?.run();
+    const editor = this.rawEditor ?? this.activeEditor();
+    if (editor instanceof RawResponseEditor) editor.clearSearch();
+    else void editor?.getEditor()?.getAction('closeFindWidget')?.run();
   }
 
   public canSearch(): boolean {
@@ -1051,9 +1102,13 @@ export class ResponseViewer {
       if (panel === document.body) return;
       if (this.closeFullscreen) this.closeFullscreen();
       else
-        this.closeFullscreen = expandResponsePanel(panel, () => {
-          this.closeFullscreen = undefined;
-        });
+        this.closeFullscreen = expandResponsePanel(
+          panel,
+          () => {
+            this.closeFullscreen = undefined;
+          },
+          () => this.textEditor()?.preserveScroll()
+        );
     }
   }
 
@@ -1102,6 +1157,8 @@ export class ResponseViewer {
     this.formattedXml = null;
     this.modeRevision++;
     document.getElementById('response-truncated-banner')?.remove();
+    this.certificateBanner?.remove();
+    this.certificateBanner = undefined;
     const bodyElement = document.getElementById('response-body');
     const headersElement = document.getElementById('response-headers');
     const timestampElement = document.getElementById('response-timestamp');
@@ -1168,8 +1225,8 @@ export class ResponseViewer {
     this.emitControlsState();
   }
 
-  private tryRestoreMonacoViewState(): void {
-    if (!this.monacoEditor || typeof this.currentResponseTimestamp !== 'number')
+  private tryRestoreJsonViewState(): void {
+    if (!this.jsonEditor || typeof this.currentResponseTimestamp !== 'number')
       return;
 
     const persistedState = this.monacoViewStateSelections.get(
@@ -1181,7 +1238,7 @@ export class ResponseViewer {
     )
       return;
 
-    this.monacoEditor.restoreViewState(persistedState.viewState);
+    this.jsonEditor.restoreViewState(persistedState.viewState);
   }
 
   private bodyLooksLikeJson(body: string): boolean {
@@ -1342,7 +1399,7 @@ export class ResponseViewer {
         this.updateSoapFaultBadge(this.currentSoapFault);
       } else {
         this.formattedJson = formatted;
-        this.setupJsonViewer(body, formatted);
+        if (!(await this.setupJsonViewer(body, formatted))) return;
       }
     }
     this.rememberLargeJsonViewMode();
@@ -1377,8 +1434,8 @@ export class ResponseViewer {
   private applyViewPrefs(): void {
     this.rawEditor?.setWordWrap(this.wordWrap);
     this.rawEditor?.setFontSize(this.fontSize);
-    this.monacoEditor?.setWordWrap(this.wordWrap);
-    this.monacoEditor?.setFontSize(this.fontSize);
+    this.jsonEditor?.setWordWrap(this.wordWrap);
+    this.jsonEditor?.setFontSize(this.fontSize);
     this.monacoXmlEditor?.setWordWrap(this.wordWrap);
     this.monacoXmlEditor?.setFontSize(this.fontSize);
   }
@@ -1407,15 +1464,8 @@ export class ResponseViewer {
     if (
       this.currentFormatter !== 'json' ||
       this.viewMode !== 'pretty' ||
-      !this.monacoEditor
+      !this.jsonEditor
     ) {
-      this.emitJsonPath(null);
-      return;
-    }
-
-    const editor = this.monacoEditor.getEditor();
-    const model = editor?.getModel();
-    if (!editor || !model) {
       this.emitJsonPath(null);
       return;
     }
@@ -1436,10 +1486,25 @@ export class ResponseViewer {
           this.emitJsonPath(path);
       }, 80);
     };
+    if (this.jsonEditor instanceof LargeJsonEditor) {
+      const detach = this.jsonEditor.trackCursor(update);
+      this.jsonPathDisposable = (): void => {
+        revision++;
+        clearTimeout(timer);
+        detach();
+      };
+      return;
+    }
+    const editor = this.jsonEditor.getEditor();
+    const model = editor?.getModel();
+    if (!editor || !model) {
+      this.emitJsonPath(null);
+      return;
+    }
     const listener = editor.onDidChangeCursorPosition((e) =>
       update(model.getOffsetAt(e.position))
     );
-    this.jsonPathDisposable = () => {
+    this.jsonPathDisposable = (): void => {
       revision++;
       clearTimeout(timer);
       listener.dispose();
@@ -1610,6 +1675,8 @@ export class ResponseViewer {
   }
 
   public destroy(): void {
+    this.certificateBanner?.remove();
+    this.certificateBanner = undefined;
     document.removeEventListener('tabs-changed', this.prunePrettyViews);
     this.prettyCache.keepTabs(new Set());
     document.removeEventListener(
@@ -1632,9 +1699,9 @@ export class ResponseViewer {
     this.clearJsonPathTracking();
     this.rawEditor?.dispose();
     this.rawEditor = null;
-    if (this.monacoEditor) {
-      this.monacoEditor.dispose();
-      this.monacoEditor = null;
+    if (this.jsonEditor) {
+      this.jsonEditor.dispose();
+      this.jsonEditor = null;
     }
     if (this.monacoXmlEditor) {
       this.monacoXmlEditor.dispose();

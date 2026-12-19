@@ -1,3 +1,4 @@
+import type { LargeJsonEditor } from './LargeJsonEditor';
 import type { MonacoJsonEditor } from '../request/MonacoJsonEditor';
 import type { ResponseTextClient } from './response-text-client';
 import type { BodyStats } from './response-text';
@@ -7,15 +8,16 @@ export interface PrettyResponseView {
   timestamp: number;
   raw: string;
   formatted: string;
-  editor: MonacoJsonEditor;
+  editor: MonacoJsonEditor | LargeJsonEditor;
   host: HTMLElement;
+  restoreScroll?: () => void;
   client: ResponseTextClient;
   stats: BodyStats;
   large: boolean;
 }
 
 /** Only inactive, already-formatted editors live here. Count and text budgets
- * bound the number of Monaco models and the size of the responses retained. */
+ * bound the number of editors and the size of the responses retained. */
 export class PrettyResponseCache {
   private views = new Map<string, PrettyResponseView>();
 
