@@ -413,6 +413,11 @@ code,
   width: 100%;
   min-width: 0;
   background: var(--bg-primary);
+
+  // The panel is already enlarged; the header's close button exits.
+  #enlarge-btn {
+    display: none;
+  }
 }
 
 .pretty-json-editor {
