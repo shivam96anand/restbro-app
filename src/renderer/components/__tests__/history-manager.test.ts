@@ -3,7 +3,8 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { HistoryManager } from '../history-manager';
-import { ApiRequest, ApiResponse } from '../../../shared/types';
+import { ResponseBodies } from '../../utils/response-bodies';
+import { ApiRequest, ApiResponse, HistoryItem } from '../../../shared/types';
 
 function makeRequest(overrides: Partial<ApiRequest> = {}): ApiRequest {
   return {
@@ -221,20 +222,99 @@ describe('HistoryManager', () => {
       expect(new Set(ids).size).toBe(2);
     });
 
-    it('keeps the full body of the response it just captured', () => {
+    it('keeps the full body until it is stored, then loads it on demand', async () => {
+      const added: HistoryItem[] = [];
+      const backend = {
+        list: vi.fn(async () => added),
+        add: vi.fn(async (entry: HistoryItem) => void added.push(entry)),
+        clear: vi.fn(async () => undefined),
+        updateRequests: vi.fn(async () => undefined),
+      };
+      const stored = new Map<string, Uint8Array>();
+      const bodies = new ResponseBodies(() => ({
+        put: async (data) => {
+          stored.set('ref-1', data);
+          return 'ref-1';
+        },
+        get: async (ref) => stored.get(ref) ?? null,
+      }));
+      const manager = new HistoryManager(() => backend, bodies);
       const bigBody = 'x'.repeat(6_000_000);
-      hm.addToHistory(makeRequest(), makeResponse({ body: bigBody }));
-      expect(hm.getHistory()[0].response.body).toHaveLength(bigBody.length);
+      const live = makeResponse({ body: bigBody });
+
+      manager.addToHistory(makeRequest(), live);
+      expect(manager.getHistory()[0].response.body).toBe(bigBody);
+      await manager.whenPersisted();
+
+      // Only a reference crosses into the history file; memory is released.
+      expect(backend.add.mock.calls[0][0].response).toMatchObject({
+        body: '',
+        bodyRef: 'ref-1',
+      });
+      const [item] = manager.getHistory();
+      expect(item.response.body).toBe('');
+      expect(live.body).toBe(bigBody);
+      expect((await manager.loadItem(item)).response.body).toBe(bigBody);
     });
 
-    it('keeps older bodies when history exceeds the former memory budget', () => {
-      const chunk = 'x'.repeat(10_000_001);
-      hm.addToHistory(makeRequest({ id: 'a' }), makeResponse({ body: chunk }));
-      hm.addToHistory(makeRequest({ id: 'b' }), makeResponse({ body: chunk }));
+    it('writes history changes to the main process in order', async () => {
+      const calls: string[] = [];
+      let releaseUpload!: () => void;
+      const backend = {
+        list: vi.fn(),
+        add: vi.fn(
+          async (entry: HistoryItem) => void calls.push(entry.request.id)
+        ),
+        clear: vi.fn(async () => void calls.push('clear')),
+        updateRequests: vi.fn(async () => void calls.push('update')),
+      };
+      const bodies = new ResponseBodies(() => ({
+        put: () =>
+          new Promise<string>((resolve) => {
+            releaseUpload = () => resolve('ref-slow');
+          }),
+        get: async () => null,
+      }));
+      const manager = new HistoryManager(() => backend, bodies);
 
-      const history = hm.getHistory();
-      expect(history[0].response.body).toHaveLength(chunk.length);
-      expect(history[1].response.body).toBe(chunk);
+      manager.addToHistory(
+        makeRequest({ id: 'slow' }),
+        makeResponse({ body: 'y'.repeat(50_000) })
+      );
+      manager.addToHistory(makeRequest({ id: 'fast' }), makeResponse());
+      manager.updateRequests((request) =>
+        request.id === 'fast' ? { ...request, url: 'https://clean' } : request
+      );
+      manager.clearHistory();
+      releaseUpload();
+      await manager.whenPersisted();
+
+      expect(calls).toEqual(['slow', 'fast', 'update', 'clear']);
+      expect(backend.updateRequests).toHaveBeenCalledWith([
+        {
+          id: expect.any(String),
+          request: expect.objectContaining({ id: 'fast' }),
+        },
+      ]);
+    });
+
+    it('loads the persisted list', async () => {
+      const saved = {
+        id: 'saved',
+        request: makeRequest(),
+        response: makeResponse(),
+        timestamp: new Date(1),
+      };
+      const manager = new HistoryManager(() => ({
+        list: async () => [saved],
+        add: vi.fn(),
+        clear: vi.fn(),
+        updateRequests: vi.fn(),
+      }));
+
+      await manager.load();
+
+      expect(manager.getHistory()).toEqual([saved]);
     });
   });
 

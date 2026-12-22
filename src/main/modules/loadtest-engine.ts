@@ -1,3 +1,4 @@
+import { confirmTarget } from './environment-protection';
 import { EventEmitter } from 'events';
 import { randomUUID } from 'crypto';
 import type {
@@ -20,6 +21,7 @@ interface Archive {
   samples: LoadSample[];
 }
 interface ActiveRun extends Archive {
+  protectedTarget?: boolean;
   id: string;
   request: ApiRequest;
   timeoutMs?: number;
@@ -46,8 +48,13 @@ export class LoadTestEngine extends EventEmitter {
       throw new Error(
         'A load test is already active. Cancel it before starting another.'
       );
-    const { request, report } = prepareTarget(config);
+    const { request, report, protection } = prepareTarget(config);
+    if (protection) {
+      await confirmTarget(protection, request, request.url, config);
+      if (this.active) throw new Error('A load test is already active.');
+    }
     const run: ActiveRun = {
+      protectedTarget: !!protection,
       id: randomUUID(),
       request,
       report,
@@ -166,7 +173,11 @@ export class LoadTestEngine extends EventEmitter {
       sent = true;
       const response = await requestManager.sendRequest(
         { ...run.request, id },
-        { prepared: true, timeoutMs: run.timeoutMs }
+        {
+          prepared: true,
+          timeoutMs: run.timeoutMs,
+          ...(run.protectedTarget && { protectedTarget: true }),
+        }
       );
       const durationMs = Date.now() - t0;
       if (response.clientFailure || !response.status) {

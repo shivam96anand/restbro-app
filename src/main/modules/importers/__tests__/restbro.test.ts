@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { isRestbroExport, mapRestbroExport } from '../restbro';
+import {
+  isRestbroExport,
+  mapRestbroExport,
+  mergeImportedGlobals,
+} from '../restbro';
 import { detectAndParse, generatePreview } from '../index';
 
 describe('importers/restbro', () => {
@@ -223,4 +227,45 @@ describe('importers/restbro', () => {
       expect(result.kind).toBe('restbro-export');
     });
   });
+});
+
+it('remaps inheritance, rejects loops and ignores disk-only properties', () => {
+  const parent = {
+    id: 'p',
+    name: 'Base',
+    variables: {},
+    sealedVariables: 'invalid',
+  };
+  const child = { id: 'c', name: 'Dev', variables: {}, parentId: 'p' };
+  const data = {
+    type: 'restbro-export' as const,
+    collections: [],
+    environments: [child, parent],
+    globals: parent,
+  };
+  const result = mapRestbroExport(data);
+  expect(result.environments[0].parentId).toBe(result.environments[1].id);
+  expect(JSON.stringify(result)).not.toContain('sealedVariables');
+  expect(() =>
+    mapRestbroExport({
+      ...data,
+      environments: [child, { ...parent, parentId: 'c' }],
+    })
+  ).toThrow(/cycle/);
+});
+
+it('preserves existing global secrets during shared imports', () => {
+  const current = {
+    variables: { token: 'local' },
+    variableSecrets: { token: true },
+  };
+  const incoming = {
+    variables: { token: '', host: 'dev', extra: '' },
+    variableSecrets: { token: true, extra: true },
+  };
+  expect(mergeImportedGlobals(current, incoming)).toEqual({
+    variables: { token: 'local', host: 'dev', extra: '' },
+    variableSecrets: { token: true, extra: true },
+  });
+  expect(current.variables).toEqual({ token: 'local' });
 });

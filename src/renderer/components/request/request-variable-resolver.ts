@@ -1,3 +1,4 @@
+import { publicValues } from '../../../shared/environment-values';
 import { ApiRequest } from '../../../shared/types';
 import {
   resolveBodyVariables,
@@ -67,8 +68,8 @@ export async function resolveRequestVariables(
     const vars: VariableSources = {
       requestVars,
       folderVars,
-      envVars: activeEnvironment?.variables || {},
-      globalVars: globals.variables || {},
+      envVars: publicValues(activeEnvironment),
+      globalVars: publicValues(globals),
     };
 
     const resolve = (input: string) => resolveTemplate(input, vars);

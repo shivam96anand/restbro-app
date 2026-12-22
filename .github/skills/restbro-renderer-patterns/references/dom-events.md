@@ -23,7 +23,7 @@ grep -rhoE "new CustomEvent\('[a-z0-9-]+'" src/renderer | sort -u
 
 | Event | `detail` |
 |---|---|
-| `collections-changed` | `{ collections, deferSave? }` — request edits share a debounced workspace save with tab edits |
+| `collections-changed` | `{ collections, deferSave?, editedId? }` — request edits share a debounced workspace save with tab edits. `editedId` marks a single request edit (saved as one item); without it the next save sends the whole list. Every renderer-only change to collections must dispatch it. |
 | `collection-renamed` | `{ collectionId, name }` |
 | `collection-start-inline-rename` | `{ collectionId }` |
 | `open-request-in-tab` | `{ request, collectionId }` |
@@ -82,7 +82,7 @@ grep -rhoE "new CustomEvent\('[a-z0-9-]+'" src/renderer | sort -u
 |---|---|
 | `environment-changed` | — |
 | `globals-updated` | — |
-| `edit-variable-requested` | `{ name, scope }` |
+| `edit-variable-requested` | `{ variableName, value, source }` |
 
 ## Cross-tool bridges
 
@@ -95,4 +95,4 @@ grep -rhoE "new CustomEvent\('[a-z0-9-]+'" src/renderer | sort -u
 | `loadtest-prefill-request` | `{ request, collectionId? }` replaces the whole target. During an active run, keep progress and Cancel visible and decline the handoff. |
 | `open-request-from-history` | `{ entry }` |
 
-- `environment-tokens-invalidated`: emitted synchronously when the user changes the active environment; clears generated OAuth tokens in open tabs, saved requests, and history before persistence. Pending OAuth work uses an environment generation to reject old results.
+- `environment-tokens-invalidated`: emitted synchronously when the user switches environments or edits environment settings and values. It clears generated OAuth tokens in open tabs, saved requests, and history before persistence. Pending OAuth work uses an environment generation to reject old results.

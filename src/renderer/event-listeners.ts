@@ -1,4 +1,8 @@
 // Event listeners for RestbroRenderer
+import { selectedEnvironment } from '../shared/environment-values';
+import { isBodyDetached } from '../shared/response-body';
+import type { ApiResponse } from '../shared/types';
+import { responseBodies } from './utils/response-bodies';
 import { TabsManager } from './components/tabs-manager';
 import { CollectionsManager } from './components/collections-manager';
 import { HistoryManager } from './components/history-manager';
@@ -65,12 +69,13 @@ export function setupEventListeners(deps: EventListenersDeps): void {
       collectionsManager.getCollections(),
       tabsManager.getTabs()
     );
-    historyManager.setHistory(
-      historyManager.getHistory().map((item) => ({
-        ...item,
-        request: clearGeneratedToken(item.request)!,
-      }))
+    // Saved requests changed in place: persist the whole collection list.
+    document.dispatchEvent(
+      new CustomEvent('collections-changed', {
+        detail: { collections: collectionsManager.getCollections() },
+      })
     );
+    historyManager.updateRequests((request) => clearGeneratedToken(request)!);
     void saveState();
   });
 
@@ -121,29 +126,50 @@ export function setupEventListeners(deps: EventListenersDeps): void {
     }
   });
 
-  // Listen for requests to be opened in tabs
+  // Listen for requests to be opened in tabs. A large last response loads
+  // from the body store first; later opens wait so tabs keep click order.
+  let pendingOpen: Promise<void> | null = null;
   document.addEventListener('open-request-in-tab', (e: Event) => {
     const customEvent = e as CustomEvent;
     const request = customEvent.detail.request;
     const collectionId = customEvent.detail.collectionId;
+    if (!request) return;
 
-    if (request) {
-      // Check if we have a previous response for this request
-      const lastData = historyManager.getLastResponseForRequest(request.id);
-
-      if (lastData && lastData.response.body) {
+    const open = (lastResponse?: ApiResponse): void => {
+      if (lastResponse?.body) {
         // Restore the response alongside the current saved request. History's
         // request snapshot may predate edits to its URL, headers, or body.
         tabsManager.openRequestInTabWithResponse(
           request,
-          lastData.response,
+          lastResponse,
           collectionId
         );
       } else {
         // Open tab with just the request
         tabsManager.openRequestInTab(request, collectionId);
       }
+    };
+
+    // Check if we have a previous response for this request
+    const lastData = historyManager.getLastResponseForRequest(request.id);
+    if (!pendingOpen && !isBodyDetached(lastData?.response)) {
+      open(lastData?.response);
+      return;
     }
+    const run: Promise<void> = (pendingOpen ?? Promise.resolve())
+      .then(async () => {
+        const response = lastData
+          ? await responseBodies
+              .hydrate(lastData.response)
+              .catch(() => undefined)
+          : undefined;
+        open(response);
+      })
+      .catch((error) => console.error('Failed to open request:', error))
+      .finally(() => {
+        if (pendingOpen === run) pendingOpen = null;
+      });
+    pendingOpen = run;
   });
 
   // History modal: clicking a row opens a tab with the historical
@@ -245,7 +271,7 @@ export function setupEventListeners(deps: EventListenersDeps): void {
       value,
       source,
       state.environments || [],
-      state.activeEnvironmentId,
+      selectedEnvironment(state, collectionId)?.id,
       state.globals || { variables: {} },
       collectionId,
       state.collections || []

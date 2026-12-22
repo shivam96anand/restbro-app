@@ -1,3 +1,9 @@
+import {
+  LockedVariables,
+  protectScopes,
+  unlockScopes,
+  upgradeBackup,
+} from './environment-storage';
 import { sanitizeLoadHistory } from '../../shared/loadtest-report';
 import {
   emptyCertificates,
@@ -17,7 +23,7 @@ import {
   chmodSync,
 } from 'fs';
 import { randomUUID } from 'crypto';
-import { readFile, writeFile } from 'fs/promises';
+import { readFile, rename } from 'fs/promises';
 import {
   AppState,
   AppTheme,
@@ -25,6 +31,7 @@ import {
   EditorSettings,
   Globals,
   CollectionsUIState,
+  HistoryItem,
   JsonViewerUIState,
   NotepadState,
   MockServersState,
@@ -32,6 +39,16 @@ import {
 } from '../../shared/types';
 import { DEFAULT_BODY_FONT_SIZE } from '../../shared/constants';
 import { sanitizeHistoryForPersistence } from '../../shared/history-persistence';
+import { collectBodyRefs } from '../../shared/response-body';
+import { responseBodyStore } from './response-body-store';
+import {
+  readSegments,
+  SEGMENT_KEYS,
+  serializeCore,
+  StoreFile,
+  storeFileFor,
+  writeStoreFiles,
+} from './store-segments';
 
 const defaultNavOrder = [
   'notepad',
@@ -122,6 +139,9 @@ const MAX_BACKUPS = 5;
 // has had a chance to reload from disk.
 const RESTORE_LOCK_MS = 5_000;
 
+/** Sidecar listing the response bodies a snapshot references. */
+const BACKUP_REFS_SUFFIX = '.refs';
+
 /**
  * database.json and its backups hold auth tokens, OAuth client secrets and
  * keystore passwords, so they must not be readable by other local accounts.
@@ -152,6 +172,8 @@ class StoreManager {
   private writeQueue: NodeJS.Timeout | null = null;
   private backupTimer: NodeJS.Timeout | null = null;
   private restoreLockUntil = 0;
+  /** Store files whose data changed since they were last written. */
+  private dirty = new Set<StoreFile>();
 
   constructor() {
     this.dbPath = join(app.getPath('userData'), 'database.json');
@@ -164,35 +186,80 @@ class StoreManager {
     restrictPermissions(this.dbPath, SECRET_FILE_MODE);
     this.restrictBackupPermissions();
 
+    const segments = await readSegments(app.getPath('userData'));
     if (existsSync(this.dbPath)) {
       try {
         const fileContent = await readFile(this.dbPath, 'utf-8');
-        const loadedData = JSON.parse(fileContent);
+        const loadedData = { ...JSON.parse(fileContent), ...segments };
 
-        this.data = this.mergeLoadedData(loadedData);
+        this.data = this.mergeLoadedData(unlockScopes(loadedData));
       } catch (error) {
+        if (error instanceof LockedVariables) throw error;
         console.error(
           'Failed to read database file, using default state:',
           error
         );
-        this.data = defaultState;
+        // Keep the unreadable file for recovery instead of overwriting it.
+        await rename(this.dbPath, `${this.dbPath}.corrupt-${Date.now()}`).catch(
+          () => undefined
+        );
+        this.data = this.mergeLoadedData(segments);
       }
     } else {
-      this.data = defaultState;
+      this.data = this.mergeLoadedData(segments);
     }
 
+    protectScopes(this.data);
+    if (!this.data.environmentBackupsProtected) {
+      let success = true;
+      for (const { filename } of this.listBackups(Number.MAX_SAFE_INTEGER)) {
+        if (!/^database-backup-[\d-]+\.json$/.test(filename)) continue;
+        try {
+          await upgradeBackup(join(this.getBackupDir(), filename));
+        } catch (error) {
+          if (error instanceof LockedVariables) throw error;
+          success = false;
+          console.warn('Could not migrate an old backup.');
+        }
+      }
+      this.data = {
+        ...this.data,
+        ...(success && { environmentBackupsProtected: true }),
+      };
+    }
     // Seed default collections on first launch
     this.seedDefaultCollections();
 
-    // Always write to ensure migrations are persisted
+    // Always write the core to persist migrations. Segments are rewritten only
+    // when they still live inside the core file or lost their inline bodies.
+    this.dirty.add('core');
+    SEGMENT_KEYS.forEach((key) => {
+      if (!(key in segments)) this.dirty.add(key);
+    });
+    if (await this.detachInlineBodies()) this.dirty.add('history');
     await this.writeToFile();
   }
 
   getState(): AppState {
-    if (!('certificateStore' in this.data)) return this.data;
+    // History is served by the history channels; never ship it with the state.
     const state = { ...this.data };
     delete state.certificateStore;
+    delete state.history;
     return state;
+  }
+
+  getHistory(): HistoryItem[] {
+    return this.data.history ?? [];
+  }
+
+  setHistory(history: HistoryItem[]): void {
+    if (Date.now() < this.restoreLockUntil) return;
+    this.data = {
+      ...this.data,
+      history: sanitizeHistoryForPersistence(history),
+    };
+    this.dirty.add('history');
+    this.queueWrite();
   }
 
   // Certificate material is main-only. Never expose or replace it via generic store IPC.
@@ -202,6 +269,7 @@ class StoreManager {
 
   setCertificateStore(certificateStore: CertificateStore): void {
     this.data = { ...this.data, certificateStore };
+    this.dirty.add('core');
     this.queueWrite();
   }
 
@@ -215,7 +283,13 @@ class StoreManager {
     const sanitizedUpdates = this.sanitizeUpdatesForPersistence(updates);
     delete (sanitizedUpdates as { certificateStore?: unknown })
       .certificateStore;
+    // History changes go through setHistory() (the history channels).
+    delete sanitizedUpdates.history;
+    protectScopes(sanitizedUpdates);
     this.data = { ...this.data, ...sanitizedUpdates };
+    Object.keys(sanitizedUpdates).forEach((key) =>
+      this.dirty.add(storeFileFor(key))
+    );
     this.queueWrite();
   }
 
@@ -239,18 +313,35 @@ class StoreManager {
     return operation;
   }
 
+  /** Write only the files whose data changed since the last write. */
   private async writeSnapshot(requireSuccess: boolean): Promise<void> {
+    const pending = new Set(this.dirty);
+    this.dirty.clear();
     try {
-      await writeFile(this.dbPath, JSON.stringify(this.data, null, 2), {
-        encoding: 'utf-8',
-        mode: SECRET_FILE_MODE,
-      });
-      // `mode` only applies when the file is created, so re-assert it for
-      // databases that already existed with wider permissions.
-      restrictPermissions(this.dbPath, SECRET_FILE_MODE);
+      await writeStoreFiles(
+        app.getPath('userData'),
+        pending,
+        this.data,
+        (core) => serializeCore(protectScopes(core))
+      );
     } catch (error) {
+      pending.forEach((file) => this.dirty.add(file));
       if (requireSuccess) throw error;
       console.error('Failed to write database file:', error);
+    }
+  }
+
+  /** Move large inline response bodies into the response body store. */
+  private async detachInlineBodies(): Promise<boolean> {
+    try {
+      return (await responseBodyStore.detachInlineBodies(this.data)) > 0;
+    } catch (error) {
+      // Inline bodies keep working; the next start retries the move.
+      console.error(
+        'Could not move response bodies out of the database:',
+        error
+      );
+      return false;
     }
   }
 
@@ -335,13 +426,19 @@ class StoreManager {
 
     const fileContent = await readFile(backupPath, 'utf-8');
     const loadedData = JSON.parse(fileContent);
-    this.data = this.mergeLoadedData(loadedData);
+    const restored = this.mergeLoadedData(unlockScopes(loadedData));
+    protectScopes(restored);
+    this.data = restored;
 
     // Engage the restore lock BEFORE writing so any setState that arrives
     // while the renderer is still mid-reload is dropped instead of
     // re-publishing the pre-restore in-memory state.
     this.restoreLockUntil = Date.now() + RESTORE_LOCK_MS;
 
+    // Snapshots from before the body store carry their bodies inline.
+    await this.detachInlineBodies();
+    this.dirty.add('core');
+    SEGMENT_KEYS.forEach((key) => this.dirty.add(key));
     await this.writeToFile();
   }
 
@@ -450,15 +547,45 @@ class StoreManager {
       restrictPermissions(backupDir, SECRET_DIR_MODE);
       const filename = `database-backup-${this.formatTimestamp(new Date())}.json`;
       const backupPath = join(backupDir, filename);
-      writeFileSync(backupPath, JSON.stringify(this.data, null, 2), {
-        encoding: 'utf-8',
-        mode: SECRET_FILE_MODE,
-      });
+      // List the referenced bodies first so cleanup never strands a snapshot.
+      const refs = collectBodyRefs(this.data.history, this.data.openTabs);
+      writeFileSync(
+        backupPath + BACKUP_REFS_SUFFIX,
+        JSON.stringify([...refs]),
+        {
+          encoding: 'utf-8',
+          mode: SECRET_FILE_MODE,
+        }
+      );
+      writeFileSync(
+        backupPath,
+        JSON.stringify(protectScopes(this.data), null, 2),
+        {
+          encoding: 'utf-8',
+          mode: SECRET_FILE_MODE,
+        }
+      );
       restrictPermissions(backupPath, SECRET_FILE_MODE);
       this.pruneBackups(MAX_BACKUPS);
     } catch (error) {
       console.error('Failed to create backup:', error);
     }
+  }
+
+  /** Response bodies referenced by retained snapshots. */
+  async listBackupBodyRefs(): Promise<Set<string>> {
+    const refs = new Set<string>();
+    for (const { filename } of this.listBackups(Number.MAX_SAFE_INTEGER)) {
+      const listPath = join(this.getBackupDir(), filename + BACKUP_REFS_SUFFIX);
+      try {
+        const listed: unknown = JSON.parse(await readFile(listPath, 'utf-8'));
+        if (Array.isArray(listed))
+          listed.forEach((ref) => typeof ref === 'string' && refs.add(ref));
+      } catch {
+        // Snapshots taken before the body store keep their bodies inline.
+      }
+    }
+    return refs;
   }
 
   private pruneBackups(keepCount: number): void {
@@ -470,8 +597,8 @@ class StoreManager {
     const backupDir = this.getBackupDir();
     backups.slice(keepCount).forEach((backup) => {
       const backupPath = join(backupDir, backup.filename);
-      if (existsSync(backupPath)) {
-        unlinkSync(backupPath);
+      for (const path of [backupPath, backupPath + BACKUP_REFS_SUFFIX]) {
+        if (existsSync(path)) unlinkSync(path);
       }
     });
   }

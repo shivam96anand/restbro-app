@@ -6,6 +6,10 @@
  * URLs and tokens stay readable.
  */
 
+import { action, node } from './controls';
+import { editBulk } from './bulk-editor';
+import { validVariableKey } from '../../../shared/environment-bulk';
+import { attachThemedSelect } from '../../utils/themed-select';
 import { Environment } from '../../../shared/types';
 import { iconHtml } from '../../utils/icons';
 import { DRAFT_PREFIX } from './environment-drafts';
@@ -48,6 +52,8 @@ interface VariableTableOptions {
   descriptions: Record<string, string>;
   /** Per-variable secret flag (true = masked). Mutated in place. */
   secrets: Record<string, boolean>;
+  disabled?: Record<string, boolean>;
+  guardDelete?: (key: string) => Promise<boolean> | undefined;
   emptyText?: string;
   /** Fired after every edit that changes persisted data. */
   onChange?: () => void;
@@ -59,7 +65,8 @@ export class EnvironmentVariablesManager {
    */
   static renderVariablesSection(
     selectedEnv: Environment,
-    onChange?: () => void
+    onChange?: () => void,
+    guardDelete?: VariableTableOptions['guardDelete']
   ): HTMLDivElement {
     selectedEnv.variableDescriptions ??= {};
     selectedEnv.variableSecrets ??= {};
@@ -68,6 +75,8 @@ export class EnvironmentVariablesManager {
       variables: selectedEnv.variables,
       descriptions: selectedEnv.variableDescriptions,
       secrets: selectedEnv.variableSecrets,
+      disabled: (selectedEnv.variableDisabled ??= {}),
+      guardDelete,
       onChange,
     });
   }
@@ -77,7 +86,14 @@ export class EnvironmentVariablesManager {
    * Mutates the provided `variables` / `descriptions` records in place.
    */
   static renderVariableTable(options: VariableTableOptions): HTMLDivElement {
-    const { title, variables, descriptions, secrets, onChange } = options;
+    const {
+      title,
+      variables,
+      descriptions,
+      secrets,
+      disabled = {},
+      onChange,
+    } = options;
     const emptyText =
       options.emptyText ??
       'No variables yet. Click "Add Variable" to create one.';
@@ -98,6 +114,46 @@ export class EnvironmentVariablesManager {
 
     header.appendChild(titleEl);
     header.appendChild(countEl);
+    const search = node('input', 'env-filter');
+    search.type = 'search';
+    search.placeholder = 'Filter variables…';
+    search.setAttribute('aria-label', 'Filter variables');
+    const scope = {
+      variables,
+      variableDescriptions: descriptions,
+      variableSecrets: secrets,
+      variableDisabled: disabled,
+    };
+    const refresh = (): void => {
+      render();
+      onChange?.();
+    };
+    const filter = (): void => {
+      const q = search.value.trim().toLowerCase();
+      let count = 0;
+      for (const row of Array.from(
+        rowsBody.querySelectorAll<HTMLElement>('.env-row')
+      )) {
+        const inputs =
+          row.querySelectorAll<HTMLInputElement>('input[placeholder]');
+        const key = inputs[0].value;
+        const match =
+          !q ||
+          [key, inputs[2].value, secrets[key] ? '' : inputs[1].value].some(
+            (v) => v.toLowerCase().includes(q)
+          );
+        row.hidden = !match;
+        if (match) count++;
+      }
+      countEl.textContent =
+        (q ? count + ' / ' : '') + Object.keys(variables).length;
+    };
+    search.oninput = filter;
+    header.append(
+      search,
+      action('JSON', () => editBulk(scope, 'JSON', refresh)),
+      action('.env', () => editBulk(scope, '.env', refresh))
+    );
 
     // Scroll container with a sticky header row and a rebuildable rows body
     const container = document.createElement('div');
@@ -109,7 +165,7 @@ export class EnvironmentVariablesManager {
     rowsBody.style.cssText = EnvironmentDialogStyles.varsBody;
     container.appendChild(rowsBody);
 
-    const render = () => {
+    const render = (): void => {
       rowsBody.innerHTML = '';
       const keys = Object.keys(variables);
       countEl.textContent = `${keys.length}`;
@@ -129,11 +185,14 @@ export class EnvironmentVariablesManager {
           variables,
           descriptions,
           secrets,
+          disabled,
           render,
-          onChange
+          onChange,
+          options.guardDelete
         );
         rowsBody.appendChild(row);
       });
+      filter();
     };
 
     render();
@@ -149,13 +208,18 @@ export class EnvironmentVariablesManager {
       addBtn.style.background = 'rgba(var(--primary-color-rgb), 0.1)';
     });
     addBtn.addEventListener('click', () => {
+      search.value = '';
       const newKey = this.createDraftKey(variables);
       variables[newKey] = '';
       descriptions[newKey] = '';
       render();
       container.scrollTop = container.scrollHeight;
       const lastRow = rowsBody.lastElementChild as HTMLElement | null;
-      (lastRow?.querySelector('input') as HTMLInputElement | null)?.focus();
+      (
+        lastRow?.querySelector(
+          'input[placeholder=Key]'
+        ) as HTMLInputElement | null
+      )?.focus();
     });
 
     section.appendChild(header);
@@ -168,7 +232,7 @@ export class EnvironmentVariablesManager {
   private static createHeaderRow(): HTMLDivElement {
     const headerRow = document.createElement('div');
     headerRow.style.cssText = EnvironmentDialogStyles.varHeaderRow;
-    ['Key', 'Value', 'Description', 'Type', ''].forEach((labelText) => {
+    ['On', 'Key', 'Value', 'Description', 'Type', ''].forEach((labelText) => {
       const cell = document.createElement('div');
       cell.textContent = labelText;
       cell.style.cssText = EnvironmentDialogStyles.varHeaderCell;
@@ -187,10 +251,13 @@ export class EnvironmentVariablesManager {
     variables: Record<string, string>,
     descriptions: Record<string, string>,
     secrets: Record<string, boolean>,
+    disabled: Record<string, boolean>,
     render: () => void,
-    onChange?: () => void
+    onChange?: () => void,
+    guardDelete?: VariableTableOptions['guardDelete']
   ): HTMLDivElement {
     const row = document.createElement('div');
+    row.className = 'env-row';
     row.style.cssText = EnvironmentDialogStyles.varRow;
     row.addEventListener('mouseenter', () => {
       row.style.background = 'rgba(255, 255, 255, 0.02)';
@@ -244,10 +311,13 @@ export class EnvironmentVariablesManager {
     deleteBtn.addEventListener('mouseleave', () => {
       deleteBtn.style.background = 'rgba(var(--error-color-rgb), 0.08)';
     });
-    deleteBtn.addEventListener('click', () => {
+    deleteBtn.addEventListener('click', async () => {
+      const pending = guardDelete?.(currentKey);
+      if (pending && !(await pending)) return;
       delete variables[currentKey];
       delete descriptions[currentKey];
       delete secrets[currentKey];
+      delete disabled[currentKey];
       render();
       onChange?.();
     });
@@ -260,15 +330,29 @@ export class EnvironmentVariablesManager {
       if (!nextKey) {
         // A never-named draft row is left alone; it is stripped on save.
         if (isDraftRow) return;
+        if (guardDelete) {
+          keyInput.value = currentKey;
+          deleteBtn.click();
+          return;
+        }
         delete variables[currentKey];
         delete descriptions[currentKey];
         delete secrets[currentKey];
+        delete disabled[currentKey];
         render();
         onChange?.();
         return;
       }
 
       if (nextKey === currentKey) return;
+      if (!validVariableKey(nextKey)) {
+        keyInput.value = isDraftRow ? '' : currentKey;
+        flagInvalid(
+          keyInput,
+          'Use letters, digits, underscores, dots and hyphens.'
+        );
+        return;
+      }
 
       if (Object.prototype.hasOwnProperty.call(variables, nextKey)) {
         keyInput.value = isDraftRow ? '' : currentKey;
@@ -279,6 +363,7 @@ export class EnvironmentVariablesManager {
       renameKeyPreservingOrder(variables, currentKey, nextKey);
       renameKeyPreservingOrder(descriptions, currentKey, nextKey);
       renameKeyPreservingOrder(secrets, currentKey, nextKey);
+      renameKeyPreservingOrder(disabled, currentKey, nextKey);
       currentKey = nextKey;
       isDraftRow = false;
       onChange?.();
@@ -293,6 +378,17 @@ export class EnvironmentVariablesManager {
       onChange?.();
     });
 
+    const toggle = node('input');
+    toggle.type = 'checkbox';
+    toggle.title = 'Enable variable';
+    toggle.setAttribute('aria-label', 'Enable variable');
+    toggle.checked = !disabled[currentKey];
+    toggle.onchange = (): void => {
+      if (toggle.checked) delete disabled[currentKey];
+      else disabled[currentKey] = true;
+      onChange?.();
+    };
+    row.append(toggle);
     row.appendChild(keyInput);
     row.appendChild(valueCell);
     row.appendChild(descriptionInput);
@@ -336,6 +432,7 @@ export class EnvironmentVariablesManager {
       select.style.borderColor = 'rgba(255, 255, 255, 0.08)';
     });
 
+    attachThemedSelect(select);
     return select;
   }
 

@@ -61,7 +61,8 @@ export function createVariableTooltip(
     variableName: string,
     currentValue: string | undefined,
     source: string
-  ) => void
+  ) => void,
+  secret = false
 ): HTMLDivElement {
   const tooltip = document.createElement('div');
   tooltip.className = 'variable-tooltip';
@@ -75,7 +76,7 @@ export function createVariableTooltip(
 
   const valueDiv = document.createElement('div');
   valueDiv.className = 'variable-tooltip-value';
-  valueDiv.textContent = value ?? 'Not defined';
+  valueDiv.textContent = secret ? '••••••' : (value ?? 'Not defined');
   if (value === undefined) {
     valueDiv.classList.add('undefined');
   }
@@ -96,7 +97,7 @@ export function createVariableTooltip(
   actionsDiv.className = 'variable-tooltip-actions';
 
   // Add copy button if value exists
-  if (value) {
+  if (value && !secret) {
     const copyButton = document.createElement('button');
     copyButton.className = 'variable-tooltip-copy';
     copyButton.title = 'Copy value to clipboard';
@@ -142,7 +143,7 @@ export function createVariableTooltip(
       document.dispatchEvent(event);
     });
   }
-  actionsDiv.appendChild(editButton);
+  if (!secret) actionsDiv.appendChild(editButton);
 
   tooltip.appendChild(actionsDiv);
 

@@ -5,6 +5,9 @@ export const IPC_CHANNELS = {
   CERTIFICATES_IMPORT_CA: 'certificates:import-ca',
   CERTIFICATES_ADD_CLIENT: 'certificates:add-client',
   CERTIFICATES_REMOVE: 'certificates:remove',
+  STORE_IMPORT_DOTENV: 'store:import-dotenv',
+  STORE_EXPORT_DOTENV: 'store:export-dotenv',
+  STORE_IMPORT_VAULT: 'store:import-vault',
   STORE_GET: 'store:get',
   STORE_GET_VARIABLE_CONTEXT: 'store:get-variable-context',
   STORE_SET: 'store:set',
@@ -54,6 +57,14 @@ export const IPC_CHANNELS = {
   BACKUP_LIST: 'backup:list',
   BACKUP_RESTORE: 'backup:restore',
   BACKUP_DESCRIBE: 'backup:describe',
+
+  // Request history and stored response bodies
+  HISTORY_LIST: 'history:list',
+  HISTORY_ADD: 'history:add',
+  HISTORY_CLEAR: 'history:clear',
+  HISTORY_UPDATE_REQUESTS: 'history:update-requests',
+  RESPONSE_BODY_PUT: 'response-body:put',
+  RESPONSE_BODY_GET: 'response-body:get',
 
   // System helpers
   OPEN_EXTERNAL: 'system:open-external',

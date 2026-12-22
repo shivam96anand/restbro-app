@@ -94,6 +94,19 @@ export class ResponseManager {
     this.listenForLargeJsonPreferenceChanges();
   }
 
+  selectedText(): string {
+    const selection = window.getSelection();
+    if (
+      selection?.anchorNode &&
+      document
+        .querySelector('.response-section.active')
+        ?.contains(selection.anchorNode) &&
+      !selection.isCollapsed
+    )
+      return selection.toString();
+    return this.state.activeTab === 'body' ? this.viewer.selectedText() : '';
+  }
+
   initialize(): void {
     // Backward compatibility - components are initialized in constructor now
   }

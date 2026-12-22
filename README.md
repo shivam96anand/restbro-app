@@ -93,6 +93,36 @@ own certificate and proxy configuration.
 - **System Variables**: Built-in timestamp and dynamic variables
 - **Variable Highlighting**: Visual indicators in URL, headers, and body fields
 
+Open **Manage Environments** next to the environment switcher. Give each
+environment a color, filter its variables, or use **JSON** and **.env** to
+preview a bulk merge. Omitted keys stay in place. Disable a key to let the next
+scope supply its value. A child inherits its parent's enabled values and can
+override them individually.
+
+- **Defaults** assigns environments to collection folders. A manual selection
+  takes priority. Clear it to use the nearest folder default.
+- **Compare** shows differences between environments and lets you copy a value.
+  **Find usages** shows direct references, unused keys and issues. Use **Rename
+  everywhere** to update saved requests and open tabs. The **{ }** button next
+  to the switcher inspects variables in the current request.
+- **Confirm writes** asks before sending a write or starting any load test.
+  **Read-only** blocks both. Children inherit the stricter setting. These
+  controls apply to Restbro API requests and load tests. They do not control
+  standalone cURL commands.
+- **Secret** masks values in previews and protects marked environment and global
+  values with the OS keychain in the database and local backups. Keep the
+  keychain available when restoring backups. Shareable collection exports
+  leave these values blank. Review literal URLs, bodies and custom fields
+  before sharing. Selecting response text and using **Save selection as
+  variable** creates a secret by default. The original response stays in history.
+- **Import / Export** accepts a local `.env` file up to 2 MB with one assignment
+  per line, without running shell expressions. Imports default to secret.
+  File exports contain only enabled, non-secret values defined in that scope.
+  You can also import a secret using the local 1Password CLI with an
+  `op://vault/item/field` reference or the Bitwarden CLI with an item UUID.
+  For Bitwarden, launch Restbro with an unlocked `BW_SESSION`. Each import
+  saves a local copy after confirmation. Repeat the import after rotation.
+
 ### 🧪 Load Testing
 
 - **RPM-Based Testing**: Configure requests per minute (RPM)
@@ -478,10 +508,14 @@ src/
 
 ### Data Persistence
 
-- **Storage Location**: `app.getPath('userData')/database.json`
-- **Write Strategy**: Debounced writes (prevents excessive disk I/O)
+- **Storage Location**: `app.getPath('userData')` — core state in `database.json`,
+  history, Notepad, JSON Compare, JSON viewer and mock server state in `store/*.json`,
+  and large response bodies in `response-bodies/` (one file per body, loaded on demand)
+- **Write Strategy**: Debounced writes of only the files that changed, each written
+  atomically (temp file + rename) so a crash never truncates saved data
 - **Graceful Shutdown**: Automatic flush on app exit
-- **Migration Strategy**: Additive, backward-compatible migrations
+- **Migration Strategy**: Additive, backward-compatible migrations; older databases
+  move their history and large bodies out on first start
 - **State Includes**:
   - Collections and folders
   - Environments and variables

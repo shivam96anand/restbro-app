@@ -1,3 +1,8 @@
+import {
+  enabled,
+  selectedEnvironment,
+  publicValues,
+} from '../../../shared/environment-values';
 import { Environment, Globals, KeyValuePair } from '../../../shared/types';
 import {
   detectVariables,
@@ -95,13 +100,9 @@ export class VariableContextHandler {
   private async loadVariableContext(collectionId?: string): Promise<void> {
     try {
       const state = await this.getCachedStore();
-      const activeEnvironment = state.activeEnvironmentId
-        ? state.environments.find(
-            (e: any) => e.id === state.activeEnvironmentId
-          )
-        : undefined;
+      const activeEnvironment = selectedEnvironment(state, collectionId);
 
-      const globals = state.globals || { variables: {} };
+      const globals = enabled(state.globals) || { variables: {} };
       const folderVars = buildFolderVars(collectionId, state.collections);
 
       // Cache context for all inputs to use
@@ -333,8 +334,8 @@ export class VariableContextHandler {
     return {
       requestVars: {},
       folderVars: this.folderVars || {},
-      envVars: this.activeEnvironment?.variables || {},
-      globalVars: this.globals?.variables || {},
+      envVars: publicValues(this.activeEnvironment),
+      globalVars: publicValues(this.globals),
     };
   }
 

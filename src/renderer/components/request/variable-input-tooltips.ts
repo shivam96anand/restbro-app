@@ -54,7 +54,7 @@ export function addVariableTooltips(
     const name = variable[1].trim();
 
     // Resolve the variable
-    const { value, source } = resolveVariable(
+    const { value, source, secret } = resolveVariable(
       name,
       activeEnvironment,
       globals,
@@ -72,7 +72,14 @@ export function addVariableTooltips(
     };
 
     // Create and position new tooltip
-    const tooltip = createVariableTooltip(name, value, source, handleCopy);
+    const tooltip = createVariableTooltip(
+      name,
+      value,
+      source,
+      handleCopy,
+      undefined,
+      secret
+    );
     setGlobalTooltip(tooltip);
     document.body.appendChild(tooltip);
 

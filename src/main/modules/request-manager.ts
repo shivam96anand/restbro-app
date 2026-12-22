@@ -1,3 +1,5 @@
+import { confirmTarget } from './environment-protection';
+import { enabled, selectedEnvironment } from '../../shared/environment-values';
 import { ApiRequest, ApiResponse } from '../../shared/types';
 import { oauthManager } from './oauth';
 import {
@@ -81,20 +83,29 @@ class RequestManager {
 
   async sendRequest(
     request: ApiRequest,
-    options?: { environmentId?: string; timeoutMs?: number; prepared?: boolean }
+    options?: {
+      environmentId?: string;
+      timeoutMs?: number;
+      prepared?: boolean;
+      protectedTarget?: boolean;
+    }
   ): Promise<ApiResponse> {
     const startTime = Date.now();
     const requestId = request.id || `request-${Date.now()}`;
 
     const state = storeManager.getState();
     let updatedRequest = request;
+    const activeEnv = options?.prepared
+      ? undefined
+      : selectedEnvironment(
+          state,
+          request.collectionId,
+          options?.environmentId
+        );
+    const protectedTarget = options?.protectedTarget || !!activeEnv?.protection;
     // Load test workers receive an already resolved, validated snapshot.
     // Ordinary sends continue to use the current variable context and OAuth.
     if (!options?.prepared) {
-      const envId = options?.environmentId ?? state.activeEnvironmentId;
-      const activeEnv = envId
-        ? state.environments.find((e) => e.id === envId)
-        : undefined;
       const owner = request.collectionId
         ? state.collections.find((c) => c.id === request.collectionId)
         : undefined;
@@ -107,7 +118,7 @@ class RequestManager {
       const resolved = composeFinalRequest(
         request,
         activeEnv,
-        state.globals,
+        enabled(state.globals),
         folderVars
       );
       updatedRequest = {
@@ -119,7 +130,7 @@ class RequestManager {
         requestVars: request.variables,
         folderVars,
         envVars: activeEnv?.variables,
-        globalVars: state.globals?.variables,
+        globalVars: enabled(state.globals)?.variables,
       });
       if (unresolvedVars.length > 0) {
         const endTime = Date.now();
@@ -144,6 +155,16 @@ class RequestManager {
       const preparation = { cancelled: false };
       this.preparingRequests.set(requestId, preparation);
       try {
+        if (activeEnv?.protection) {
+          const raw = updatedRequest.url.trim();
+          await confirmTarget(
+            activeEnv,
+            updatedRequest,
+            detectScheme(raw) ? raw : guessDefaultScheme(raw) + '://' + raw
+          );
+          if (preparation.cancelled)
+            throw new Error('Request cancelled by user');
+        }
         updatedRequest = await ensureRequestOAuth(updatedRequest);
         if (preparation.cancelled) throw new Error('Request cancelled by user');
       } finally {
@@ -176,7 +197,10 @@ class RequestManager {
       );
 
       // Get request settings
-      const settings = state.requestSettings;
+      const settings =
+        protectedTarget && state.requestSettings
+          ? { ...state.requestSettings, followRedirects: false }
+          : state.requestSettings;
       const timeoutMs =
         options?.timeoutMs ??
         settings?.defaultTimeoutMs ??

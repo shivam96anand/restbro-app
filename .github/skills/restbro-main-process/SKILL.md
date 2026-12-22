@@ -108,8 +108,24 @@ Existing behaviour you must not casually change:
 
 ## 3. Persistence — `store-manager.ts`
 
-Single file: `app.getPath('userData')/database.json`, mode `0600`, debounced
-500 ms writes, `flush()` on quit, rolling backups (max 5, auto every 24 h).
+Main owns these files under `app.getPath('userData')`, all mode `0600` and
+written atomically (temp file + rename, `atomic-file.ts`):
+
+- `database.json` — the core state (collections, open tabs, environments, …).
+- `store/<key>.json` — `SEGMENT_KEYS` in `store-segments.ts` (`history`,
+  `notepad`, `jsonCompareUIState`, `jsonViewerUIState`, `mockServers`). These
+  grow with user content, so they live in their own files.
+- `response-bodies/<uuid>.body` — large captured response bodies
+  (`response-body-store.ts`), written once and read on demand.
+
+`setState` marks only the touched files dirty; the debounced (500 ms) write
+rewrites just those, segments before the core. `flush()` on quit; rolling
+backups (max 5, auto every 24 h) are one combined snapshot plus a `.refs`
+sidecar listing the bodies it references. Any main-thread work per save must
+stay proportional to what changed: never re-serialize unrelated or large data.
+`serializeCore` reuses each collection item's cached JSON, so **main must never
+mutate a collection item in place** — replace the item (as the `collection:*`
+handlers do) or the cached JSON goes stale.
 
 The main-only `certificateStore` is excluded from generic store IPC.
 Use `certificates:*` for summaries, file selection and changes. The native
@@ -135,7 +151,15 @@ Rules:
   dedicated channels (`collections-state:*`, `jsonviewer-state:*`) or `store:set`.
 - History retains the newest 100 entries with complete captured response bodies,
   without per-response or cumulative body-size caps. Open tabs also preserve
-  complete responses, including REST/SOAP stashes. Enforce history count in
+  complete responses, including REST/SOAP stashes. Bodies above
+  `INLINE_BODY_LIMIT` (`src/shared/response-body.ts`) are stored once in the
+  response body store and persisted as a `bodyRef` with an empty `body`; legacy
+  inline bodies move there on load and restore. History is served and changed
+  only through `history:*` (`history-store.ts` / `history-ipc.ts`):
+  `store:get` never returns it and `store:set` ignores it. The renderer uploads
+  bodies with `response-body:put` and loads them with `response-body:get`.
+  `historyStore` deletes bodies no longer referenced by history, open tabs or a
+  snapshot's `.refs` sidecar after a grace period. Enforce history count in
   `sanitizeUpdatesForPersistence()` on both writes and loads. JSON Compare
   preserves both drafts in full and keeps legacy truncation warnings until
   the affected input is replaced. On first install or upgrade, enable Ignore array
@@ -219,3 +243,24 @@ cancellation through `curl/owner.ts` to scope native transfers to the initiating
 document. Clean up the private seekable response file used for retries along
 with the temporary headers. Maintain the original decoded text independently
 of the formatted display and expose a notice for binary responses.
+
+### Environment persistence and protection
+
+`environment-ipc.ts` registers `store:import-dotenv`, `store:export-dotenv` and
+`store:import-vault` through the shared IPC constants and preload store bridge.
+Use native pickers for files. Vault reads require interactive consent and
+fixed CLI arguments. Never persist vault sessions or include CLI output in
+errors. A read imports a snapshot into the selected scope.
+
+`Environment` can carry `color`, `parentId`, `defaultFor` and `protection`.
+Environment and global scopes support `variableDisabled` and `variableSecrets`.
+Keep `sealedVariables` confined to disk. Use `protectScopes` for database and
+backup writes and `unlockScopes` for startup and restore. Keychain failures
+must preserve the database and block plaintext fallback. Set
+`environmentBackupsProtected` only after legacy snapshots migrate successfully.
+Use blank secret placeholders for shareable exports.
+
+Resolve explicit environment choices before folder defaults. Apply the
+strictest protection in the parent chain. Check the resolved origin in main
+before API writes and once per load run. Keep redirects disabled for protected
+targets and never log resolved credentials.

@@ -111,6 +111,16 @@ Shared/global listeners (clipboard, zoom guard, `beforeunload`) live in
 managers through a `deps` object. Native menu commands route through
 [menu-action-router.ts](../../../src/renderer/components/menu-action-router.ts).
 
+### Environment context
+
+`index.ts` provides the environment manager with a live workspace getter for
+saved collections, open tabs and the active request. Use `selectedEnvironment`
+from `src/shared/environment-values.ts` for the current collection and `enabled`
+for globals. Use `publicValues` for previews. Edit original scopes in dialog
+drafts so inherited keys stay separate. Save and invalidate generated tokens
+when changing the active environment or its values. Keep the protection badge
+in sync on startup and on tab, collection and environment changes.
+
 ## 4. Adding a top-level nav tab
 
 All four steps, or the tab is orphaned:
@@ -148,6 +158,13 @@ may restore the previous **response only**. Restore a historical request snapsho
 only for explicit history actions. Otherwise later auto-saves can overwrite the
 collection with an older URL, headers, or body.
 
+Large response bodies (> `INLINE_BODY_LIMIT`, `src/shared/response-body.ts`) are
+stored once in main and referenced by `bodyRef`. `HistoryManager` entries and
+tabs restored at startup may carry an empty `body` with a `bodyRef`: load it with
+`responseBodies.withBody` / `hydrate` (`utils/response-bodies.ts`) before showing,
+comparing or opening it, and persist tabs through `responseBodies.detachTabs`.
+History writes go through `window.restbro.history`, never `store:set`.
+
 Body editors synchronize headers through `HeadersManager.syncDefaultHeader`.
 It may change only defaults it created in the current editor session; loaded
 headers and rows edited by the user take precedence, including custom JSON media
@@ -157,6 +174,17 @@ Update request drafts, tabs and collections synchronously while typing. Mark
 request-edit persistence events with `deferSave` so the renderer shares a save
 after typing pauses. Explicit saves, tab switches and window hide/unload persist
 the latest state immediately.
+
+Saves send collections only when they changed (`CollectionsSync`): a
+`collections-changed` event with `editedId` is saved as a single
+`collection:update`, any other one resends the list. A change to renderer
+collections that bypasses main IPC must dispatch `collections-changed`, or it
+is not persisted.
+
+The sidebar renders from a parent→children index built once per render. Folder
+toggles re-render only that folder's subtree and selection changes only move
+classes (`CollectionsRenderer.toggleFolder` / `updateSelection`); keep per-row
+work free of scans over the whole collection list.
 
 ## 6. React islands
 

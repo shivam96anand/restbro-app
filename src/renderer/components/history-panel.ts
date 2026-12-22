@@ -8,6 +8,7 @@
 import { HistoryItem } from '../../shared/types';
 import { HistoryManager } from './history-manager';
 import { formatResponseTimestamp } from '../utils/format-timestamp';
+import { responseBodies } from '../utils/response-bodies';
 
 export class HistoryPanel {
   private overlay: HTMLElement | null = null;
@@ -122,12 +123,26 @@ export class HistoryPanel {
         const id = row.dataset.historyId;
         const item = items.find((i) => i.id === id);
         if (!item) return;
-        document.dispatchEvent(
-          new CustomEvent('open-request-from-history', {
-            detail: { request: item.request, response: item.response },
-          })
-        );
         this.dispose();
+        // Large bodies are read from the body store only when opened.
+        responseBodies
+          .withBody(item.response, (response) =>
+            document.dispatchEvent(
+              new CustomEvent('open-request-from-history', {
+                detail: { request: item.request, response },
+              })
+            )
+          )
+          .catch(() =>
+            document.dispatchEvent(
+              new CustomEvent('show-toast', {
+                detail: {
+                  type: 'error',
+                  message: 'Could not load the saved response.',
+                },
+              })
+            )
+          );
       });
     });
   }

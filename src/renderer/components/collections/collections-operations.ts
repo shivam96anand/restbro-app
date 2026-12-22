@@ -1,3 +1,9 @@
+import { exportRequest } from '../../../shared/export-credentials';
+import {
+  effectiveEnvironment,
+  exportScope,
+  publicValues,
+} from '../../../shared/environment-values';
 import {
   ApiRequest,
   Collection,
@@ -350,9 +356,18 @@ export class CollectionsOperations {
       .filter((c): c is Collection => c != null);
 
     const collectionTrees = rootCollections.map((c) => this.buildExportData(c));
-    const selectedEnvs = environments.filter((e) =>
-      selection.environmentIds.includes(e.id)
-    );
+    const selected = new Set(selection.environmentIds);
+    const selectedEnvs = environments
+      .filter((e) => selected.has(e.id))
+      .map((env) => {
+        if (!env.parentId || selected.has(env.parentId)) return env;
+        // An excluded parent must not contribute its values to a shared file.
+        return {
+          ...env,
+          parentId: undefined,
+          protection: effectiveEnvironment(environments, env.id)?.protection,
+        };
+      });
     const exportData = this.buildRestbroExportPayload(
       collectionTrees,
       selectedEnvs,
@@ -381,10 +396,10 @@ export class CollectionsOperations {
       type: 'restbro-export',
       timestamp: new Date().toISOString(),
       collections: collectionTrees,
-      environments,
+      environments: environments.map(exportScope),
     };
     if (globals?.variables && Object.keys(globals.variables).length > 0) {
-      payload.globals = globals;
+      payload.globals = exportScope(globals);
     }
     return payload;
   }
@@ -408,10 +423,12 @@ export class CollectionsOperations {
       ? state.environments
       : [];
     environments.forEach((env) => {
-      const values = Object.entries(env.variables || {}).map(
+      const scope = effectiveEnvironment(environments, env.id) ?? env;
+      const values = Object.entries(publicValues(scope, '')).map(
         ([key, value]) => ({
           key,
           value,
+          type: scope.variableSecrets?.[key] ? 'secret' : 'default',
           enabled: true,
         })
       );
@@ -425,11 +442,12 @@ export class CollectionsOperations {
       this.downloadJson(`restbro-env-${env.name || env.id}`, envExport);
     });
 
-    const globals = state.globals?.variables || {};
+    const globals = publicValues(state.globals, '');
     const globalValues = Object.entries(globals).map(([key, value]) => ({
       key,
       value,
-      enabled: true,
+      type: state.globals?.variableSecrets?.[key] ? 'secret' : 'default',
+      enabled: !state.globals?.variableDisabled?.[key],
     }));
     if (globalValues.length > 0) {
       const globalsExport = {
@@ -446,6 +464,7 @@ export class CollectionsOperations {
     request: ApiRequest | undefined
   ): ApiRequest | undefined {
     if (!request) return undefined;
+    request = exportRequest(request);
     if (!request.soapCerts) return request;
 
     // Strip sensitive fields: passwords and cert/key binary content.
@@ -530,7 +549,9 @@ export class CollectionsOperations {
 
       return {
         name: collection.request?.name || collection.name,
-        request: this.buildPostmanRequest(collection.request),
+        request: this.buildPostmanRequest(
+          this.sanitizeRequestForExport(collection.request)
+        ),
       };
     });
   }

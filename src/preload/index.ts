@@ -14,6 +14,9 @@ import type {
 } from '../shared/loadtest';
 import type {
   VariableContext,
+  VaultImport,
+  EnvironmentResult,
+  DotenvImport,
   Environment,
   Globals,
 } from '../shared/variable-context';
@@ -25,6 +28,23 @@ import type {
   ClientCertificateImport,
   CertificateResult,
 } from '../shared/certificates';
+import type {
+  ApiRequest as CapturedRequest,
+  ApiResponse as CapturedResponse,
+} from '../shared/http';
+
+/** A history entry; large response bodies are fetched with `responseBodies.get`. */
+interface HistoryEntry {
+  id: string;
+  request: CapturedRequest;
+  response: CapturedResponse;
+  timestamp: Date;
+}
+
+interface HistoryRequestPatch {
+  id: string;
+  request: CapturedRequest;
+}
 
 // Inline IPC channels to avoid module resolution issues in sandbox
 const IPC_CHANNELS = {
@@ -34,6 +54,9 @@ const IPC_CHANNELS = {
   CERTIFICATES_IMPORT_CA: 'certificates:import-ca',
   CERTIFICATES_ADD_CLIENT: 'certificates:add-client',
   CERTIFICATES_REMOVE: 'certificates:remove',
+  STORE_IMPORT_DOTENV: 'store:import-dotenv',
+  STORE_EXPORT_DOTENV: 'store:export-dotenv',
+  STORE_IMPORT_VAULT: 'store:import-vault',
   STORE_GET: 'store:get',
   STORE_GET_VARIABLE_CONTEXT: 'store:get-variable-context',
   STORE_SET: 'store:set',
@@ -83,6 +106,14 @@ const IPC_CHANNELS = {
   BACKUP_LIST: 'backup:list',
   BACKUP_RESTORE: 'backup:restore',
   BACKUP_DESCRIBE: 'backup:describe',
+
+  // Request history and stored response bodies
+  HISTORY_LIST: 'history:list',
+  HISTORY_ADD: 'history:add',
+  HISTORY_CLEAR: 'history:clear',
+  HISTORY_UPDATE_REQUESTS: 'history:update-requests',
+  RESPONSE_BODY_PUT: 'response-body:put',
+  RESPONSE_BODY_GET: 'response-body:get',
 
   // System helpers
   OPEN_EXTERNAL: 'system:open-external',
@@ -178,6 +209,8 @@ interface Collection {
   id: string;
   name: string;
   type: 'folder' | 'request';
+  order?: number;
+  variables?: Record<string, string>;
   parentId?: string;
   children?: Collection[];
   request?: ApiRequest;
@@ -462,6 +495,12 @@ const restbroAPI = {
       ipcRenderer.invoke(IPC_CHANNELS.CERTIFICATES_REMOVE, id),
   },
   store: {
+    importDotenv: (): Promise<DotenvImport> =>
+      ipcRenderer.invoke(IPC_CHANNELS.STORE_IMPORT_DOTENV),
+    exportDotenv: (scope: Globals): Promise<EnvironmentResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.STORE_EXPORT_DOTENV, scope),
+    importVault: (request: VaultImport): Promise<EnvironmentResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.STORE_IMPORT_VAULT, request),
     get: (): Promise<AppState> => ipcRenderer.invoke(IPC_CHANNELS.STORE_GET),
     getVariableContext: (collectionId?: string): Promise<VariableContext> =>
       ipcRenderer.invoke(IPC_CHANNELS.STORE_GET_VARIABLE_CONTEXT, collectionId),
@@ -612,6 +651,24 @@ const restbroAPI = {
       requests: number;
       sizeBytes: number;
     } | null> => ipcRenderer.invoke(IPC_CHANNELS.BACKUP_DESCRIBE, backupId),
+  },
+
+  history: {
+    list: (): Promise<HistoryEntry[]> =>
+      ipcRenderer.invoke(IPC_CHANNELS.HISTORY_LIST),
+    add: (entry: HistoryEntry): Promise<void> =>
+      ipcRenderer.invoke(IPC_CHANNELS.HISTORY_ADD, entry),
+    clear: (): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.HISTORY_CLEAR),
+    updateRequests: (patches: HistoryRequestPatch[]): Promise<void> =>
+      ipcRenderer.invoke(IPC_CHANNELS.HISTORY_UPDATE_REQUESTS, patches),
+  },
+
+  responseBodies: {
+    /** Store UTF-8 bytes once; resolves to the body reference. */
+    put: (data: Uint8Array): Promise<string> =>
+      ipcRenderer.invoke(IPC_CHANNELS.RESPONSE_BODY_PUT, data),
+    get: (bodyRef: string): Promise<Uint8Array | null> =>
+      ipcRenderer.invoke(IPC_CHANNELS.RESPONSE_BODY_GET, bodyRef),
   },
 
   system: {

@@ -1012,6 +1012,18 @@ export class ResponseViewer {
       : this.rawEditor;
   }
 
+  selectedText(): string {
+    const raw = this.textEditor();
+    if (raw) return raw.selectedText();
+    const active = this.activeEditor();
+    if (active instanceof RawResponseEditor) return active.selectedText();
+    const editor = active?.getEditor();
+    const selection = editor?.getSelection();
+    return selection
+      ? (editor?.getModel()?.getValueInRange(selection) ?? '')
+      : '';
+  }
+
   public search(query: string): void {
     const text = this.textEditor();
     if (text) text.search(query);

@@ -1,3 +1,7 @@
+import {
+  enabled,
+  selectedEnvironment,
+} from '../../../shared/environment-values';
 import { resolveTemplate } from './request-variable-resolver';
 
 /**
@@ -22,18 +26,14 @@ export class VariableResolver {
       const state: any = await window.restbro.store.get();
 
       // Get active environment
-      const activeEnvironment = state.activeEnvironmentId
-        ? state.environments.find(
-            (e: any) => e.id === state.activeEnvironmentId
-          )
-        : undefined;
+      const activeEnvironment = selectedEnvironment(state, collectionId);
 
       const localVariables =
         requestVars ||
         state.openTabs?.find((tab: any) => tab.request?.id === requestId)
           ?.request.variables ||
         {};
-      const globals = state.globals || { variables: {} };
+      const globals = enabled(state.globals) || { variables: {} };
 
       // Build folder variables from collectionId
       const folderVars = this.buildFolderVars(collectionId, state.collections);

@@ -149,3 +149,11 @@ measure the large JSON handoff. The replay creates a disposable profile and
 redirects the native file pickers to temporary files. Use CDP
 `Input.dispatchDragEvent` for the drop check. Synthetic DOM events lack the
 trusted file backing required by the isolated preload.
+
+### Environment desktop replay
+
+After building, run `node docs/qa/environment-replay.cjs`. It uses a disposable
+profile and temporary file pickers to check the editor at two sizes, six themes,
+the protection badge, persistence, file round trips, request inspection and
+native cancellation. A cancelled request is expected. Storage and vault tests
+mock the keychain and local CLI processes. Keep real credentials out of tests.

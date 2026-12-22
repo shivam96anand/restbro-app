@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { RawTextLayout } from '../raw-text-layout';
+import { RawTextLayout, rawTextLayout } from '../raw-text-layout';
 import {
   COLOR_BLOCK_SIZE,
   colorJsonSlice,
@@ -42,4 +42,18 @@ it('rescans only the current block to color a property after a long escaped stri
   });
   expect(keys).toEqual(['"next"']);
   expect(delimiters).toEqual([',', '}']);
+});
+
+it('reuses the layout of a recently shown large response', () => {
+  const big = '{"a":1}\n'.repeat(20_000);
+  const first = rawTextLayout(big, true);
+
+  expect(rawTextLayout(big, true)).toBe(first);
+  expect(rawTextLayout(big, false)).not.toBe(first);
+  // Small bodies are cheap to lay out and are not retained.
+  expect(rawTextLayout('{}', true)).not.toBe(rawTextLayout('{}', true));
+
+  // The cache is bounded: older entries make way for new responses.
+  for (let i = 0; i < 4; i++) rawTextLayout(big + i, true);
+  expect(rawTextLayout(big, true)).not.toBe(first);
 });

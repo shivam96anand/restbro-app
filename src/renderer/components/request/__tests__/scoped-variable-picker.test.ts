@@ -52,7 +52,7 @@ it('edits and displays saved environment URL references without exposing their s
   form.refreshAllInputHighlighting();
   expect(field.value).toBe('{{host}}/{{empty:fallback}}/{{host}}');
   expect(document.querySelector('.url-preview__value')?.textContent).toBe(
-    'env/fallback/env'
+    '••••••/fallback/••••••'
   );
   const highlight = document.querySelector('.variable-highlight')!;
   expect(highlight.textContent).toBe('{{host}}');
@@ -61,7 +61,7 @@ it('edits and displays saved environment URL references without exposing their s
     'host'
   );
   expect(document.querySelector('.variable-tooltip-value')?.textContent).toBe(
-    'env'
+    '••••••'
   );
   field.setRangeText('api/', 0, 0, 'end');
   field.dispatchEvent(new Event('input'));
@@ -109,7 +109,7 @@ it('keeps the caret in visible URL coordinates and saves the chosen environment 
   });
 });
 
-it('reveals the environment secret when hovering a highlighted password reference', () => {
+it('masks the environment secret when hovering a highlighted password reference', () => {
   const field = document.createElement('input');
   field.type = 'password';
   field.value = '{{host}}';
@@ -119,11 +119,12 @@ it('reveals the environment secret when hovering a highlighted password referenc
   expect(highlight.textContent).toBe('{{host}}');
   highlight.dispatchEvent(new MouseEvent('mouseenter'));
   expect(document.querySelector('.variable-tooltip-value')?.textContent).toBe(
-    'env'
+    '••••••'
   );
+  expect(document.querySelector('.variable-tooltip-copy')).toBeNull();
 });
 
-it('reveals a scoped secret in the body tooltip and dismisses it on leaving', () => {
+it('masks a scoped secret in the body tooltip and dismisses it on leaving', () => {
   vi.useFakeTimers();
   try {
     const field = document.createElement('textarea');
@@ -133,7 +134,7 @@ it('reveals a scoped secret in the body tooltip and dismisses it on leaving', ()
     field.dispatchEvent(new MouseEvent('mouseenter'));
     field.dispatchEvent(new MouseEvent('mousemove'));
     expect(document.querySelector('.variable-tooltip-value')?.textContent).toBe(
-      'global'
+      '••••••'
     );
     field.dispatchEvent(new MouseEvent('mouseleave'));
     vi.runAllTimers();

@@ -1,5 +1,22 @@
-import { HistoryItem, ApiRequest, ApiResponse } from '../../shared/types';
+import {
+  HistoryItem,
+  HistoryRequestPatch,
+  ApiRequest,
+  ApiResponse,
+} from '../../shared/types';
 import { sanitizeHistoryForPersistence } from '../../shared/history-persistence';
+import { ResponseBodies, responseBodies } from '../utils/response-bodies';
+
+/** Main-process history channels (`window.restbro.history`). */
+export interface HistoryBackend {
+  list(): Promise<HistoryItem[]>;
+  add(entry: HistoryItem): Promise<void>;
+  clear(): Promise<void>;
+  updateRequests(patches: HistoryRequestPatch[]): Promise<void>;
+}
+
+const windowBackend = (): HistoryBackend | undefined =>
+  (window as { restbro?: { history?: HistoryBackend } }).restbro?.history;
 
 export class HistoryManager {
   private history: HistoryItem[] = [];
@@ -10,9 +27,22 @@ export class HistoryManager {
    * They remain listed in the previous-responses dropdown and History panel.
    */
   private clearedResponses: Record<string, number> = {};
+  /** Main-process writes, in the order the user produced them. */
+  private persisting: Promise<void> = Promise.resolve();
+
+  constructor(
+    private readonly backend: () => HistoryBackend | undefined = windowBackend,
+    private readonly bodies: ResponseBodies = responseBodies
+  ) {}
 
   initialize(): void {
     this.setupEventListeners();
+  }
+
+  /** Load the persisted history list (large bodies stay in the store). */
+  async load(): Promise<void> {
+    const backend = this.backend();
+    if (backend) this.setHistory(await backend.list());
   }
 
   private setupEventListeners(): void {
@@ -35,7 +65,7 @@ export class HistoryManager {
 
       if (response && request) {
         // The capture is still the same after a long inspection. Adding it
-        // again would copy the entire history through IPC on tab close.
+        // again would store the same response twice.
         const exists = this.history.some(
           (item) =>
             item.request.id === request.id &&
@@ -51,7 +81,8 @@ export class HistoryManager {
 
     // Synchronous query: callers dispatch with `{ requestId, items: [] }`,
     // we populate `items` in place. Used by the response panel "Compare with"
-    // dropdown to list previous responses for the current request.
+    // dropdown to list previous responses for the current request. Large
+    // bodies are detached; load them with `responseBodies.withBody`.
     document.addEventListener('request-previous-responses', (e: Event) => {
       const customEvent = e as CustomEvent;
       const requestId = customEvent.detail?.requestId as string | undefined;
@@ -77,7 +108,8 @@ export class HistoryManager {
     const historyItem: HistoryItem = {
       id: this.generateId(),
       request: { ...request }, // Clone to avoid reference issues
-      response: { ...response },
+      // The live response object (shared with its tab) until the body is stored.
+      response,
       timestamp: new Date(),
     };
 
@@ -87,10 +119,22 @@ export class HistoryManager {
     // A fresh response supersedes any earlier "Clear" for this request.
     delete this.clearedResponses[request.id];
 
-    // Retain complete responses for the latest 100 history entries.
+    // Retain the latest 100 history entries.
     this.history = sanitizeHistoryForPersistence(this.history);
 
-    // Trigger state save
+    // Start storing a large body now (its tab reuses the upload); history
+    // writes stay in order. If the upload fails, main stores the body itself.
+    if (this.backend()) {
+      const stored = this.bodies.detach(response).catch(() => response);
+      this.persist(async (backend) => {
+        const persisted = await stored;
+        // Release the in-memory copy of a large body; it loads on demand.
+        historyItem.response = persisted;
+        await backend.add({ ...historyItem, response: persisted });
+      });
+    }
+
+    // Persist the cleared-response markers with the workspace.
     this.saveHistory(true);
   }
 
@@ -121,6 +165,7 @@ export class HistoryManager {
     });
   }
 
+  /** Newest first. Large response bodies may be detached (`bodyRef`). */
   getHistory(): HistoryItem[] {
     return this.history;
   }
@@ -129,9 +174,28 @@ export class HistoryManager {
     this.history = sanitizeHistoryForPersistence(history);
   }
 
+  /** The entry with its response body loaded. */
+  async loadItem(item: HistoryItem): Promise<HistoryItem> {
+    return { ...item, response: await this.bodies.hydrate(item.response) };
+  }
+
+  /** Rewrite stored requests, e.g. to drop OAuth tokens that were revoked. */
+  updateRequests(update: (request: ApiRequest) => ApiRequest): void {
+    const patches: HistoryRequestPatch[] = [];
+    this.history = this.history.map((item) => {
+      const request = update(item.request);
+      if (request === item.request) return item;
+      patches.push({ id: item.id, request });
+      return { ...item, request };
+    });
+    if (patches.length)
+      this.persist((backend) => backend.updateRequests(patches));
+  }
+
   clearHistory(): void {
     this.history = [];
     this.clearedResponses = {};
+    this.persist((backend) => backend.clear());
     this.saveHistory();
   }
 
@@ -158,6 +222,19 @@ export class HistoryManager {
       request: historyItem.request,
       response: historyItem.response,
     };
+  }
+
+  /** Resolves once every queued history write reached the main process. */
+  whenPersisted(): Promise<void> {
+    return this.persisting;
+  }
+
+  private persist(write: (backend: HistoryBackend) => Promise<void>): void {
+    const backend = this.backend();
+    if (!backend) return;
+    this.persisting = this.persisting
+      .then(() => write(backend))
+      .catch((error) => console.error('Failed to save history:', error));
   }
 
   private generateId(): string {

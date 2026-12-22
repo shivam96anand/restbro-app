@@ -3,11 +3,29 @@ import { CollectionTreeState } from './collections-search';
 import { createIconElement, getMethodIcon, getIcon } from './collections-icons';
 import { iconHtml, IconName } from '../../utils/icons';
 
+/** Lookups for the rendered tree, so no row scans the whole collection list. */
+interface TreeIndex {
+  /** Visible (not hidden) children per parent id, in display order. */
+  children: Map<string, Collection[]>;
+  /** Ids kept by the active search filter. */
+  matches?: Set<string>;
+  treeState: CollectionTreeState;
+  selectedCollectionId?: string;
+  activeRequestId?: string;
+}
+
+const byOrder = (a: Collection, b: Collection): number =>
+  (a.order ?? 0) - (b.order ?? 0);
+
+const attr = (name: string, value: string): string =>
+  `[${name}="${value.replace(/["\\]/g, '\\$&')}"]`;
+
 export class CollectionsRenderer {
   private findCollectionById: (id: string) => Collection | undefined;
   private onUnhide?: (id: string) => void;
   private onUnhideAll?: () => void;
   private trayExpanded = false;
+  private index?: TreeIndex;
 
   constructor(findCollectionById: (id: string) => Collection | undefined) {
     this.findCollectionById = findCollectionById;
@@ -34,13 +52,27 @@ export class CollectionsRenderer {
     const hidden = treeState.hiddenCollections ?? new Set<string>();
     this.renderHiddenTray(collections, hidden);
 
-    const collectionsToShow = (filteredCollections || collections).filter(
-      (c) => !hidden.has(c.id)
-    );
+    const children = new Map<string, Collection[]>();
+    for (const c of collections) {
+      if (!c.parentId || hidden.has(c.id)) continue;
+      const siblings = children.get(c.parentId);
+      if (siblings) siblings.push(c);
+      else children.set(c.parentId, [c]);
+    }
+    children.forEach((siblings) => siblings.sort(byOrder));
+    const index: TreeIndex = {
+      children,
+      matches:
+        filteredCollections && new Set(filteredCollections.map((c) => c.id)),
+      treeState,
+      selectedCollectionId,
+      activeRequestId,
+    };
+    this.index = index;
 
-    const rootCollections = collectionsToShow
-      .filter((c) => !c.parentId)
-      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    const rootCollections = (filteredCollections || collections)
+      .filter((c) => !c.parentId && !hidden.has(c.id))
+      .sort(byOrder);
 
     if (rootCollections.length === 0) {
       if (treeState.searchTerm) {
@@ -86,19 +118,82 @@ export class CollectionsRenderer {
       return;
     }
 
-    tree.innerHTML = '';
-    rootCollections.forEach((collection) => {
-      const element = this.createCollectionElement(
-        collection,
-        0,
-        collections,
-        treeState,
-        selectedCollectionId,
-        activeRequestId,
-        filteredCollections
-      );
-      tree.appendChild(element);
-    });
+    const fragment = document.createDocumentFragment();
+    rootCollections.forEach((collection) =>
+      fragment.appendChild(this.createCollectionElement(collection, 0, index))
+    );
+    tree.replaceChildren(fragment);
+  }
+
+  /**
+   * Re-render only a folder's subtree after it was expanded or collapsed.
+   * Returns false when the tree needs a full render instead.
+   */
+  toggleFolder(folderId: string, treeState: CollectionTreeState): boolean {
+    const index = this.index;
+    const tree = document.getElementById('collections-tree');
+    if (!index || !tree || treeState.searchTerm) return false;
+    const row = tree.querySelector<HTMLElement>(
+      `.collection-item${attr('data-collection-id', folderId)}`
+    );
+    const container = row?.parentElement;
+    const folder = this.findCollectionById(folderId);
+    if (!row || !container || folder?.type !== 'folder') return false;
+    index.treeState = treeState;
+    container.replaceWith(
+      this.createCollectionElement(
+        folder,
+        Number(row.dataset.depth) || 0,
+        index
+      )
+    );
+    return true;
+  }
+
+  /** Move the selection and active-request markers without rebuilding rows. */
+  updateSelection(
+    selectedCollectionId?: string,
+    activeRequestId?: string
+  ): void {
+    const tree = document.getElementById('collections-tree');
+    if (!tree) return;
+    if (this.index) {
+      this.index.selectedCollectionId = selectedCollectionId;
+      this.index.activeRequestId = activeRequestId;
+    }
+    tree
+      .querySelectorAll<HTMLElement>('.collection-item.selected')
+      .forEach((row) => {
+        if (row.dataset.collectionId !== selectedCollectionId)
+          row.classList.remove('selected');
+      });
+    if (selectedCollectionId) {
+      tree
+        .querySelector(
+          `.collection-item${attr('data-collection-id', selectedCollectionId)}`
+        )
+        ?.classList.add('selected');
+    }
+    tree
+      .querySelectorAll<HTMLElement>('.active-request-indicator')
+      .forEach((indicator) => {
+        const row = indicator.closest<HTMLElement>('.collection-item');
+        if (row?.dataset.requestId !== activeRequestId) indicator.remove();
+      });
+    if (!activeRequestId) return;
+    const row = tree.querySelector(
+      `.collection-item${attr('data-request-id', activeRequestId)}`
+    );
+    if (row && !row.querySelector('.active-request-indicator')) {
+      row.querySelector('.method-badge')?.after(this.createActiveIndicator());
+    }
+  }
+
+  private createActiveIndicator(): HTMLElement {
+    const activeIndicator = document.createElement('span');
+    activeIndicator.className = 'active-request-indicator';
+    activeIndicator.title = 'Active request';
+    return activeIndicator;
   }
 
   /**
@@ -222,18 +317,16 @@ export class CollectionsRenderer {
     tray.appendChild(list);
   }
 
-  createCollectionElement(
+  private createCollectionElement(
     collection: Collection,
     depth: number,
-    allCollections: Collection[],
-    treeState: CollectionTreeState,
-    selectedCollectionId: string | undefined,
-    activeRequestId: string | undefined,
-    filteredCollections?: Collection[]
+    index: TreeIndex
   ): HTMLElement {
+    const { treeState, selectedCollectionId, activeRequestId } = index;
     const element = document.createElement('div');
     element.className = 'collection-item';
     element.dataset.collectionId = collection.id;
+    element.dataset.depth = String(depth);
     element.draggable = true;
 
     const baseIndent = 4;
@@ -287,12 +380,10 @@ export class CollectionsRenderer {
       methodBadge.textContent = collection.request.method;
       methodBadge.title = `${collection.request.method} request`;
       contentWrapper.appendChild(methodBadge);
+      element.dataset.requestId = collection.request.id;
 
       if (collection.request.id === activeRequestId) {
-        const activeIndicator = document.createElement('span');
-        activeIndicator.className = 'active-request-indicator';
-        activeIndicator.title = 'Active request';
-        contentWrapper.appendChild(activeIndicator);
+        contentWrapper.appendChild(this.createActiveIndicator());
       }
     }
 
@@ -312,13 +403,7 @@ export class CollectionsRenderer {
 
     // Add empty indicator for folders with no children
     if (collection.type === 'folder') {
-      const childCount = allCollections.filter(
-        (c) =>
-          c.parentId === collection.id &&
-          !(treeState.hiddenCollections ?? new Set<string>()).has(c.id)
-      ).length;
-
-      if (childCount === 0) {
+      if (!index.children.get(collection.id)?.length) {
         const emptyIndicator = document.createElement('span');
         emptyIndicator.className = 'empty-folder-indicator';
         emptyIndicator.textContent = '(empty)';
@@ -337,20 +422,12 @@ export class CollectionsRenderer {
       const isSearching = treeState.searchTerm.length > 0;
 
       if (isExpanded || isSearching) {
-        const children = allCollections
-          .filter(
-            (c) =>
-              c.parentId === collection.id &&
-              !(treeState.hiddenCollections ?? new Set<string>()).has(c.id)
-          )
-          .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-
-        let childrenToShow = children;
-        if (isSearching && filteredCollections) {
-          childrenToShow = children.filter((child) =>
-            filteredCollections.some((fc) => fc.id === child.id)
-          );
-        }
+        const children = index.children.get(collection.id) ?? [];
+        const matches = index.matches;
+        const childrenToShow =
+          isSearching && matches
+            ? children.filter((child) => matches.has(child.id))
+            : children;
 
         if (childrenToShow.length > 0) {
           const childrenContainer = document.createElement('div');
@@ -360,11 +437,7 @@ export class CollectionsRenderer {
             const childElement = this.createCollectionElement(
               child,
               depth + 1,
-              allCollections,
-              treeState,
-              selectedCollectionId,
-              activeRequestId,
-              filteredCollections
+              index
             );
             childrenContainer.appendChild(childElement);
           });

@@ -2,6 +2,8 @@
  * UI builders for environment management dialog
  */
 
+import { settings, inheritedRows } from './environment-settings';
+import { choose } from './controls';
 import { Environment, Globals } from '../../../shared/types';
 import { EnvironmentDialogStyles } from './EnvironmentDialogStyles';
 import { EnvironmentVariablesManager } from './EnvironmentVariablesManager';
@@ -15,6 +17,7 @@ export interface EnvironmentDialogState {
   workingGlobals: Globals;
   activeTab: DialogTab;
   searchQuery?: string;
+  guardDelete?: (key: string) => Promise<boolean> | undefined;
 }
 
 export class EnvironmentDialogUI {
@@ -65,6 +68,8 @@ export class EnvironmentDialogUI {
       radio.type = 'radio';
       radio.name = 'selected-env';
       radio.checked = state.selectedEnvId === env.id;
+      if (env.color)
+        envItem.style.borderLeft = '3px solid var(--' + env.color + '-color)';
       radio.title = 'Selected environment';
       radio.style.cursor = 'pointer';
       radio.style.accentColor = 'var(--primary-color)';
@@ -107,7 +112,7 @@ export class EnvironmentDialogUI {
     empty.className = 'environment-list-empty';
     empty.textContent = 'No matching environments';
     envList.appendChild(empty);
-    const filter = () => {
+    const filter = (): void => {
       state.searchQuery = search.value;
       const query = search.value.trim().toLocaleLowerCase();
       let count = 0;
@@ -137,7 +142,8 @@ export class EnvironmentDialogUI {
     selectedEnv: Environment,
     isActive: boolean,
     onNameChange: (newName: string) => void,
-    onChange?: () => void
+    onChange?: () => void,
+    guardDelete?: EnvironmentDialogState['guardDelete']
   ): HTMLDivElement {
     const envDetails = document.createElement('div');
     envDetails.style.cssText = EnvironmentDialogStyles.envDetails;
@@ -172,6 +178,31 @@ export class EnvironmentDialogUI {
     });
 
     nameRow.appendChild(nameInput);
+    nameRow.append(
+      choose(
+        'Environment colour',
+        [
+          ['', 'No colour'],
+          ['success', 'Green'],
+          ['warning', 'Amber'],
+          ['error', 'Red'],
+          ['accent', 'Purple'],
+          ['primary', 'Theme'],
+        ],
+        selectedEnv.color ?? '',
+        (id) => {
+          selectedEnv.color = id || undefined;
+          const item = Array.from(
+            document.querySelectorAll<HTMLElement>('[data-environment-name]')
+          ).find((el) => el.querySelector<HTMLInputElement>('input')?.checked);
+          if (item)
+            item.style.borderLeft = id
+              ? '3px solid var(--' + id + '-color)'
+              : '';
+          onChange?.();
+        }
+      )
+    );
 
     if (isActive) {
       const activeBadge = document.createElement('span');
@@ -186,11 +217,13 @@ export class EnvironmentDialogUI {
     // Variables section (fills the remaining height)
     const varsSection = EnvironmentVariablesManager.renderVariablesSection(
       selectedEnv,
-      onChange
+      onChange,
+      guardDelete
     );
 
     envDetails.appendChild(nameField);
     envDetails.appendChild(varsSection);
+    envDetails.className = 'env-details';
 
     return envDetails;
   }
@@ -229,8 +262,32 @@ export class EnvironmentDialogUI {
         selectedEnv,
         state.workingActiveId === selectedEnv.id,
         onNameChange,
-        onChange
+        onChange,
+        state.guardDelete
       );
+      const refresh = (): void => {
+        onChange?.();
+        onSelectEnv(selectedEnv.id);
+      };
+      envDetails.firstElementChild?.after(
+        settings(selectedEnv, state.workingEnvs, refresh)
+      );
+      const updateInherited = (): void => {
+        const previous =
+          envDetails.querySelector<HTMLDetailsElement>('.env-inherited');
+        const next = inheritedRows(selectedEnv, state.workingEnvs, refresh);
+        next.open = previous?.open ?? false;
+        if (previous) previous.replaceWith(next);
+        else envDetails.append(next);
+      };
+      updateInherited();
+      envDetails.addEventListener('change', updateInherited);
+      envDetails.addEventListener('click', (event) => {
+        if (
+          (event.target as Element).closest('button[title="Delete variable"]')
+        )
+          queueMicrotask(updateInherited);
+      });
       layout.appendChild(envDetails);
     }
 
@@ -373,7 +430,8 @@ export class EnvironmentDialogUI {
    */
   static createGlobalsPanel(
     globals: Globals,
-    onChange?: () => void
+    onChange?: () => void,
+    guardDelete?: EnvironmentDialogState['guardDelete']
   ): HTMLDivElement {
     const panel = document.createElement('div');
     panel.style.cssText = EnvironmentDialogStyles.globalsPanel;
@@ -393,6 +451,8 @@ export class EnvironmentDialogUI {
       variables: globals.variables,
       descriptions: globals.variableDescriptions,
       secrets: globals.variableSecrets,
+      disabled: (globals.variableDisabled ??= {}),
+      guardDelete,
       onChange,
     });
     panel.appendChild(table);

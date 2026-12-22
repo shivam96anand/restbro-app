@@ -77,6 +77,28 @@ describe('EnvironmentManager — Manage Environments dialog', () => {
     );
   });
 
+  it('keeps the last accepted settings if the system keychain rejects an edit', async () => {
+    storeSet.mockRejectedValueOnce(new Error('Locked'));
+    showManageDialog.mockResolvedValue({
+      environments: [
+        envs()[0],
+        {
+          ...envs()[1],
+          protection: 'readonly',
+          variables: { token: 'dummy-private' },
+          variableSecrets: { token: true },
+        },
+      ],
+      activeEnvironmentId: 'env-b',
+    });
+    clickManage();
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('could not be saved')
+    );
+    expect(manager.getActiveEnvironment()).toEqual(envs()[1]);
+    expect(document.body.textContent).not.toContain('dummy-private');
+  });
+
   it('persists edits autosaved while the dialog is still open', async () => {
     showManageDialog.mockImplementation(async (_e, _a, _d, onAutoSave) => {
       await onAutoSave({
@@ -91,11 +113,12 @@ describe('EnvironmentManager — Manage Environments dialog', () => {
     });
 
     clickManage();
-    await vi.waitFor(() => expect(storeSet).toHaveBeenCalled());
-
-    expect(manager.getEnvironments()[0].variables).toEqual({
-      host: 'a.example.com',
-    });
+    // The switcher changes only after the store accepts the autosave.
+    await vi.waitFor(() =>
+      expect(manager.getEnvironments()[0].variables).toEqual({
+        host: 'a.example.com',
+      })
+    );
     expect(storeSet).toHaveBeenCalledWith(
       expect.objectContaining({
         activeEnvironmentId: 'env-b',

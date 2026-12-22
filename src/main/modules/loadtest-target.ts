@@ -1,3 +1,4 @@
+import { enabled, selectedEnvironment } from '../../shared/environment-values';
 import { randomUUID } from 'crypto';
 import type {
   ApiRequest,
@@ -79,6 +80,7 @@ function toRequest(
 export function prepareTarget(config: LoadTestConfig): {
   request: ApiRequest;
   report: LoadTestReport;
+  protection?: import('../../shared/types').Environment;
 } {
   const { rpm, durationSec, requestTimeoutMs } = config;
   if (!Number.isInteger(rpm) || rpm < 1 || rpm > 10000)
@@ -96,16 +98,18 @@ export function prepareTarget(config: LoadTestConfig): {
     throw new Error('Test would send 0 requests. Increase RPM or duration.');
   const state = storeManager.getState();
   const envId = config.environmentId ?? state.activeEnvironmentId;
-  const env = envId
-    ? state.environments?.find((e) => e.id === envId)
-    : undefined;
+  const source = toRequest(config.target, state.collections);
+  const env = selectedEnvironment(
+    state,
+    source.collectionId,
+    config.environmentId
+  );
   if (envId && !env)
     throw new Error('The selected environment no longer exists.');
-  const source = toRequest(config.target, state.collections);
   const folders = buildFolderVars(source.collectionId, state.collections);
   const request = {
     ...source,
-    ...composeFinalRequest(source, env, state.globals, folders),
+    ...composeFinalRequest(source, env, enabled(state.globals), folders),
     allowInsecureTls: false,
   } as ApiRequest;
   const missing = unresolvedInputs(request);
@@ -130,6 +134,7 @@ export function prepareTarget(config: LoadTestConfig): {
     .filter(Boolean);
   return {
     request,
+    ...(env?.protection && { protection: env }),
     report: {
       kind: config.target.kind,
       method: request.method,

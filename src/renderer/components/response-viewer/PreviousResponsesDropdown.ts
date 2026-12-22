@@ -7,6 +7,7 @@
  * with the current response (left) vs the chosen previous response (right).
  */
 import { ApiResponse, HistoryItem } from '../../../shared/types';
+import { responseBodies } from '../../utils/response-bodies';
 
 export class PreviousResponsesDropdown {
   private button: HTMLButtonElement | null = null;
@@ -113,7 +114,7 @@ export class PreviousResponsesDropdown {
           e.stopPropagation();
           const idx = Number(btn.dataset.idx);
           const item = previous[idx];
-          if (item) this.openPrevious(item);
+          if (item) this.withBody(item, (full) => this.openPrevious(full));
         });
       });
 
@@ -124,7 +125,7 @@ export class PreviousResponsesDropdown {
           e.stopPropagation();
           const idx = Number(btn.dataset.idx);
           const item = previous[idx];
-          if (item) this.openCompare(item);
+          if (item) this.withBody(item, (full) => this.openCompare(full));
         });
       });
 
@@ -186,6 +187,27 @@ export class PreviousResponsesDropdown {
         ${compareBtn}
       </div>
     `;
+  }
+
+  /** Run `use` with the entry's body loaded (immediately when stored inline). */
+  private withBody(item: HistoryItem, use: (item: HistoryItem) => void): void {
+    if (!item.response) {
+      use(item);
+      return;
+    }
+    responseBodies
+      .withBody(item.response, (response) => use({ ...item, response }))
+      .catch(() => {
+        this.close();
+        document.dispatchEvent(
+          new CustomEvent('show-toast', {
+            detail: {
+              type: 'error',
+              message: 'Could not load the saved response.',
+            },
+          })
+        );
+      });
   }
 
   private openPrevious(previous: HistoryItem): void {

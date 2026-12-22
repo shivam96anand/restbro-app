@@ -1,6 +1,9 @@
 import { Collection } from '../../../shared/types';
 import { iconHtml } from '../../utils/icons';
 
+/** Filtering waits for a pause in typing; each pass re-renders the tree. */
+const SEARCH_DEBOUNCE_MS = 120;
+
 export interface CollectionTreeState {
   expandedFolders: Set<string>;
   searchTerm: string;
@@ -13,6 +16,8 @@ export class CollectionsSearch {
   private onTreeStateChange: (state: Partial<CollectionTreeState>) => void;
   private onShowKeyboardShortcuts: () => void;
   private savedExpandedFolders: Set<string> = new Set();
+  private searching = false;
+  private pendingSearch?: ReturnType<typeof setTimeout>;
 
   constructor(
     onTreeStateChange: (state: Partial<CollectionTreeState>) => void,
@@ -111,14 +116,21 @@ export class CollectionsSearch {
     if (searchInput) {
       searchInput.addEventListener('input', (e) => {
         const target = e.target as HTMLInputElement;
-        this.handleSearchInput(
-          target.value.toLowerCase(),
-          getCurrentExpandedFolders()
+        // Each pass rebuilds the visible tree: filter once typing pauses.
+        clearTimeout(this.pendingSearch);
+        this.pendingSearch = setTimeout(
+          () =>
+            this.handleSearchInput(
+              target.value.toLowerCase(),
+              getCurrentExpandedFolders()
+            ),
+          SEARCH_DEBOUNCE_MS
         );
       });
 
       searchInput.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
+          clearTimeout(this.pendingSearch);
           searchInput.value = '';
           this.handleSearchInput('', getCurrentExpandedFolders());
         }
@@ -130,10 +142,14 @@ export class CollectionsSearch {
     searchTerm: string,
     currentExpandedFolders?: Set<string>
   ): void {
-    if (searchTerm && currentExpandedFolders) {
-      // Save the user's folder state when starting a search
+    // Nothing to restore when no search is active.
+    if (!searchTerm && !this.searching) return;
+    // Save the user's folder state only when a search starts. Later keystrokes
+    // see the temporary all-collapsed search state.
+    if (searchTerm && !this.searching && currentExpandedFolders) {
       this.savedExpandedFolders = new Set(currentExpandedFolders);
     }
+    this.searching = !!searchTerm;
 
     this.onTreeStateChange({
       expandedFolders: searchTerm ? new Set() : this.savedExpandedFolders,
@@ -152,19 +168,17 @@ export class CollectionsSearch {
       collection.name.toLowerCase().includes(searchTerm)
     );
 
+    const byId = new Map(collections.map((c) => [c.id, c]));
     const result = new Set(matchingCollections);
     matchingCollections.forEach((collection) => {
       // `seen` guards against a corrupt or imported tree where parentId forms
       // a cycle, which would otherwise loop forever and freeze the sidebar.
       const seen = new Set<string>();
-      let parent = this.findCollectionById(
-        collections,
-        collection.parentId || ''
-      );
+      let parent = byId.get(collection.parentId || '');
       while (parent && !seen.has(parent.id)) {
         seen.add(parent.id);
         result.add(parent);
-        parent = this.findCollectionById(collections, parent.parentId || '');
+        parent = byId.get(parent.parentId || '');
       }
     });
 
@@ -175,16 +189,20 @@ export class CollectionsSearch {
     collections: Collection[],
     expandedFolders: Set<string>
   ): Collection[] {
+    const byParent = new Map<string | undefined, Collection[]>();
+    collections.forEach((c) => {
+      const siblings = byParent.get(c.parentId);
+      if (siblings) siblings.push(c);
+      else byParent.set(c.parentId, [c]);
+    });
     const getCollectionsInOrder = (parentId?: string): Collection[] => {
       const items: Collection[] = [];
-      const children = collections
-        .filter((c) => c.parentId === parentId)
-        .sort((a, b) => {
-          if (a.type !== b.type) {
-            return a.type === 'folder' ? -1 : 1;
-          }
-          return a.name.localeCompare(b.name);
-        });
+      const children = [...(byParent.get(parentId) ?? [])].sort((a, b) => {
+        if (a.type !== b.type) {
+          return a.type === 'folder' ? -1 : 1;
+        }
+        return a.name.localeCompare(b.name);
+      });
 
       for (const child of children) {
         items.push(child);
@@ -260,12 +278,5 @@ export class CollectionsSearch {
         }
         break;
     }
-  }
-
-  private findCollectionById(
-    collections: Collection[],
-    id: string
-  ): Collection | undefined {
-    return collections.find((c) => c.id === id);
   }
 }

@@ -7,7 +7,7 @@ import {
 import { Decoration, EditorView, keymap } from '@codemirror/view';
 import { defaultKeymap } from '@codemirror/commands';
 import { rawResponseColors, setQuoteIndex } from './raw-response-colors';
-import { RawTextLayout, TextLayout } from './raw-text-layout';
+import { rawTextLayout, TextLayout } from './raw-text-layout';
 import type { PrettyJsonLayout } from './pretty-json-layout';
 import { ResponseSearch } from './ResponseSearch';
 import { ResponseTextClient } from './response-text-client';
@@ -62,6 +62,10 @@ export class RawResponseEditor {
   private disposed = false;
   private events = new AbortController();
 
+  selectedText(): string {
+    const range = this.view.state.selection.main;
+    return range.empty ? '' : this.layout.copyRange(range.from, range.to);
+  }
   constructor(
     container: HTMLElement,
     text: string | PrettyJsonLayout,
@@ -73,7 +77,7 @@ export class RawResponseEditor {
     container.classList.add('raw-response-editor');
     const raw = typeof text === 'string';
     this.layoutForWrap = raw
-      ? (on): TextLayout => new RawTextLayout(text, on)
+      ? (on): TextLayout => rawTextLayout(text, on)
       : (on): TextLayout => text.display(on);
     this.layout = this.layoutForWrap(wrap);
     this.view = new EditorView({

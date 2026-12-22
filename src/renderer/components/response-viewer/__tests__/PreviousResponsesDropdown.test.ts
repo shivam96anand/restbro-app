@@ -1,7 +1,7 @@
 /**
  * @vitest-environment jsdom
  */
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PreviousResponsesDropdown } from '../PreviousResponsesDropdown';
 import { ApiResponse, HistoryItem } from '../../../../shared/types';
 
@@ -121,6 +121,40 @@ describe('PreviousResponsesDropdown', () => {
 
     document.removeEventListener('open-previous-request-response', capture);
     stop();
+  });
+
+  it('loads a stored body before comparing with it', async () => {
+    const stored = makeHistoryItem(1000);
+    stored.response = { ...stored.response, body: '', bodyRef: 'ref-1' };
+    const stop = serveHistory([stored]);
+    const get = vi.fn(async () => new TextEncoder().encode('{"stored":1}'));
+    Object.assign(window, { restbro: { responseBodies: { get } } });
+    const events: CustomEvent[] = [];
+    const capture = (e: Event): void => {
+      events.push(e as CustomEvent);
+    };
+    document.addEventListener('json-compare-load', capture);
+
+    try {
+      dropdown.setContext('req-1', makeResponse(2000));
+      button().click();
+      (
+        document.querySelector(
+          '.response-history-row__compare'
+        ) as HTMLButtonElement
+      ).click();
+      await vi.waitFor(() => expect(events).toHaveLength(1));
+
+      expect(get).toHaveBeenCalledWith('ref-1');
+      expect(events[0].detail).toMatchObject({
+        left: '{"ok":true}',
+        right: '{"stored":1}',
+      });
+    } finally {
+      document.removeEventListener('json-compare-load', capture);
+      delete (window as { restbro?: unknown }).restbro;
+      stop();
+    }
   });
 
   it('falls back to a response-only display for legacy items without a request', () => {

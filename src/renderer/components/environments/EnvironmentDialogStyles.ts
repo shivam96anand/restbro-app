@@ -12,7 +12,7 @@
 // Value stays dominant (URLs/tokens) while Description gets enough room to read.
 // Columns: Key | Value | Description | Type (secret toggle) | delete.
 const VAR_GRID =
-  'minmax(104px, 0.78fr) minmax(230px, 1.85fr) minmax(120px, 1fr) 98px 26px';
+  '18px minmax(95px, 0.9fr) minmax(145px, 1.5fr) minmax(96px, 1fr) 90px 26px';
 
 export class EnvironmentDialogStyles {
   static readonly overlay = `
@@ -24,7 +24,7 @@ export class EnvironmentDialogStyles {
     display: flex;
     align-items: center;
     justify-content: center;
-    z-index: 10000;
+    z-index: 9400;
     padding: 20px;
     animation: restbroEnvFade 0.22s cubic-bezier(0.4, 0, 0.2, 1);
   `;
@@ -36,7 +36,7 @@ export class EnvironmentDialogStyles {
                 var(--bg-secondary) 100%);
     border: 1px solid rgba(255, 255, 255, 0.07);
     border-radius: 14px;
-    width: min(1120px, 94vw);
+    width: min(1250px, 96vw); height: min(84vh,740px);
     min-height: 400px;
     max-height: min(88vh, 760px);
     display: flex;
@@ -70,6 +70,7 @@ export class EnvironmentDialogStyles {
   `;
 
   static readonly buttonsContainer = `
+    flex-wrap:wrap;justify-content:flex-end;
     display: flex;
     gap: 8px;
     align-items: center;
@@ -113,6 +114,7 @@ export class EnvironmentDialogStyles {
 
   // Row holding the tab pills (left) and the dialog actions (right).
   static readonly tabsRow = `
+    flex-wrap:wrap;
     flex: 0 0 auto;
     display: flex;
     align-items: center;
@@ -121,6 +123,7 @@ export class EnvironmentDialogStyles {
   `;
 
   static readonly headerActions = `
+    flex-wrap:wrap;
     display: inline-flex;
     align-items: center;
     gap: 8px;
@@ -158,7 +161,7 @@ export class EnvironmentDialogStyles {
     flex: 1 1 auto;
     min-height: 0;
     display: grid;
-    grid-template-columns: 214px 1fr;
+    grid-template-columns: clamp(156px,19vw,236px) minmax(0,1fr);
     gap: 12px;
   `;
 
@@ -360,6 +363,7 @@ export class EnvironmentDialogStyles {
   `;
 
   static readonly varsHeader = `
+    flex-wrap:wrap;
     flex: 0 0 auto;
     display: flex;
     align-items: center;
@@ -398,7 +402,7 @@ export class EnvironmentDialogStyles {
     top: 0;
     z-index: 1;
     display: grid;
-    grid-template-columns: ${VAR_GRID};
+    grid-template-columns: ${VAR_GRID}; min-width: 545px;
     gap: 8px;
     padding: 6px 10px;
     background: rgba(18, 20, 24, 0.96);
@@ -424,7 +428,7 @@ export class EnvironmentDialogStyles {
 
   static readonly varRow = `
     display: grid;
-    grid-template-columns: ${VAR_GRID};
+    grid-template-columns: ${VAR_GRID}; min-width: 545px;
     gap: 8px;
     padding: 4px 10px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.04);

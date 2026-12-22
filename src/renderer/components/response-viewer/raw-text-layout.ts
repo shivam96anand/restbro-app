@@ -80,7 +80,10 @@ export class TextLayout {
 }
 
 export class RawTextLayout extends TextLayout {
-  constructor(raw: string, wrap: boolean) {
+  constructor(
+    raw: string,
+    readonly wrap: boolean
+  ) {
     const crlf: number[] = [];
     const source = raw.replace(/\r\n?/g, (eol, offset: number) => {
       if (eol.length === 2) crlf.push(offset - crlf.length);
@@ -94,4 +97,36 @@ export class RawTextLayout extends TextLayout {
       : lines.some((line) => line.length > LONG_LINE);
     super(source, Text.of(rows), hasLongLines, breaks, raw, crlf);
   }
+}
+
+// Switching back to a large response would otherwise split and wrap the whole
+// body again. Layouts are immutable, so recent ones can be shared.
+const CACHED_MIN_CHARS = 100_000;
+const CACHE_MAX_CHARS = 48 * 1024 * 1024;
+const CACHE_MAX_ENTRIES = 4;
+const recentLayouts: RawTextLayout[] = [];
+
+/** A raw layout for `raw`, reusing a recent one for the same text. */
+export function rawTextLayout(raw: string, wrap: boolean): RawTextLayout {
+  if (raw.length < CACHED_MIN_CHARS) return new RawTextLayout(raw, wrap);
+  // Identical text is usually the same string object, so `===` is cheap.
+  const hit = recentLayouts.findIndex(
+    (layout) => layout.wrap === wrap && layout.raw === raw
+  );
+  if (hit >= 0) {
+    const [layout] = recentLayouts.splice(hit, 1);
+    recentLayouts.unshift(layout);
+    return layout;
+  }
+  const layout = new RawTextLayout(raw, wrap);
+  recentLayouts.unshift(layout);
+  let chars = 0;
+  for (let i = 0; i < recentLayouts.length; i++) {
+    chars += recentLayouts[i].raw.length;
+    if (i > 0 && (i >= CACHE_MAX_ENTRIES || chars > CACHE_MAX_CHARS)) {
+      recentLayouts.length = i;
+      break;
+    }
+  }
+  return layout;
 }

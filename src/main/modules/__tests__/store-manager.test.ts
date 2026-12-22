@@ -3,30 +3,105 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 // Mock electron before import
 vi.mock('electron', async () => import('../../../__mocks__/electron'));
 
-// Mock fs (sync functions used by store-manager)
+// In-memory disk shared by the sync and promise fs mocks.
+const files = vi.hoisted(() => new Map<string, string>());
+const missing = vi.hoisted(
+  () => (path: string) =>
+    Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' })
+);
+const text = vi.hoisted(
+  () => (data: unknown) =>
+    typeof data === 'string' ? data : Buffer.from(data as Uint8Array).toString()
+);
+
 vi.mock('fs', () => ({
   existsSync: vi.fn(),
   mkdirSync: vi.fn(),
-  writeFileSync: vi.fn(),
+  writeFileSync: vi.fn((path: string, data: unknown) =>
+    files.set(path, text(data))
+  ),
   readdirSync: vi.fn().mockReturnValue([]),
+  readFileSync: vi.fn((path: string) => {
+    if (!files.has(path)) throw missing(path);
+    return files.get(path);
+  }),
   unlinkSync: vi.fn(),
   chmodSync: vi.fn(),
 }));
 
-// Mock fs/promises
 vi.mock('fs/promises', () => ({
-  readFile: vi.fn(),
-  writeFile: vi.fn().mockResolvedValue(undefined),
+  readFile: vi.fn(async (path: string) => {
+    if (!files.has(path)) throw missing(path);
+    return files.get(path);
+  }),
+  writeFile: vi.fn(async (path: string, data: unknown) => {
+    files.set(path, text(data));
+  }),
+  rename: vi.fn(async (from: string, to: string) => {
+    if (!files.has(from)) throw missing(from);
+    files.set(to, files.get(from)!);
+    files.delete(from);
+  }),
+  unlink: vi.fn(async (path: string) => {
+    files.delete(path);
+  }),
+  mkdir: vi.fn(async () => undefined),
+  open: vi.fn(async (path: string) => {
+    files.set(path, '');
+    return {
+      write: async (chunk: string) => {
+        files.set(path, files.get(path)! + chunk);
+      },
+      close: async () => undefined,
+    };
+  }),
+  readdir: vi.fn(async () => []),
+  stat: vi.fn(),
 }));
 
 import { existsSync, readdirSync, chmodSync } from 'fs';
-import { readFile, writeFile } from 'fs/promises';
+import { rename, writeFile } from 'fs/promises';
 import { storeManager } from '../store-manager';
 import { ApiResponse, HistoryItem } from '../../../shared/types';
+
+const USER_DATA = '/tmp/test-userData';
+const DB_PATH = `${USER_DATA}/database.json`;
+const segment = (key: string) => `${USER_DATA}/store/${key}.json`;
+const seedDatabase = (json: string) => files.set(DB_PATH, json);
+const readJson = (path: string) => JSON.parse(files.get(path)!);
+const bodyPath = (ref: string) => `${USER_DATA}/response-bodies/${ref}.body`;
+const historyEntry = (i: number, body: string): HistoryItem => ({
+  id: `h-${i}`,
+  request: {
+    id: `r-${i}`,
+    name: `R${i}`,
+    method: 'GET',
+    url: '/',
+    headers: {},
+  },
+  response: {
+    status: 200,
+    statusText: 'OK',
+    headers: {},
+    body,
+    time: 50,
+    size: body.length,
+    timestamp: 1_700_000_000_000 - i,
+  },
+  timestamp: new Date(2026, 0, 1, 0, 0, 101 - i),
+});
+/** Files written (by final path) since the write mocks were last cleared. */
+const writtenFiles = () =>
+  vi
+    .mocked(rename)
+    .mock.calls.map(([, to]) => to as string)
+    .filter((to) => !to.includes('.corrupt-'));
 
 describe('store-manager.ts', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    files.clear();
+    vi.mocked(readdirSync).mockReturnValue([]);
   });
 
   describe('initialize', () => {
@@ -39,8 +114,7 @@ describe('store-manager.ts', () => {
       };
 
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(readFile).mockResolvedValue(JSON.stringify(existingState));
-      vi.mocked(writeFile).mockResolvedValue(undefined);
+      seedDatabase(JSON.stringify(existingState));
 
       await storeManager.initialize();
 
@@ -50,7 +124,6 @@ describe('store-manager.ts', () => {
 
     it('writes the database with owner-only permissions', async () => {
       vi.mocked(existsSync).mockReturnValue(false);
-      vi.mocked(writeFile).mockResolvedValue(undefined);
 
       await storeManager.initialize();
 
@@ -66,8 +139,7 @@ describe('store-manager.ts', () => {
       vi.mocked(readdirSync).mockReturnValue([
         'database-backup-20250101-000000.json',
       ] as unknown as ReturnType<typeof readdirSync>);
-      vi.mocked(readFile).mockResolvedValue('{}');
-      vi.mocked(writeFile).mockResolvedValue(undefined);
+      seedDatabase('{}');
 
       await storeManager.initialize();
 
@@ -87,7 +159,6 @@ describe('store-manager.ts', () => {
 
     it('starts up even when chmod is unsupported', async () => {
       vi.mocked(existsSync).mockReturnValue(false);
-      vi.mocked(writeFile).mockResolvedValue(undefined);
       vi.mocked(chmodSync).mockImplementationOnce(() => {
         throw new Error('EPERM');
       });
@@ -97,7 +168,6 @@ describe('store-manager.ts', () => {
 
     it('uses default state when database file does not exist', async () => {
       vi.mocked(existsSync).mockReturnValue(false);
-      vi.mocked(writeFile).mockResolvedValue(undefined);
 
       await storeManager.initialize();
 
@@ -116,14 +186,13 @@ describe('store-manager.ts', () => {
       );
       expect(state.hasSeededDefaults).toBe(true);
       expect(state.openTabs).toEqual([]);
-      expect(state.history).toEqual([]);
+      expect(storeManager.getHistory()).toEqual([]);
       expect(state.environments).toEqual([]);
     });
 
-    it('handles corrupted JSON file gracefully (falls back to defaultState)', async () => {
+    it('sets an unreadable database aside instead of overwriting it', async () => {
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(readFile).mockResolvedValue('not valid json {{{');
-      vi.mocked(writeFile).mockResolvedValue(undefined);
+      seedDatabase('not valid json {{{');
 
       await storeManager.initialize();
 
@@ -131,6 +200,10 @@ describe('store-manager.ts', () => {
       // Falls back to default state which seeds Mocks folder
       expect(state.collections).toHaveLength(3);
       expect(state.hasSeededDefaults).toBe(true);
+      const kept = [...files.keys()].find((path) =>
+        path.startsWith(`${DB_PATH}.corrupt-`)
+      );
+      expect(files.get(kept!)).toBe('not valid json {{{');
     });
 
     it('merges loaded data into defaultState (missing keys get defaults)', async () => {
@@ -139,22 +212,20 @@ describe('store-manager.ts', () => {
       };
 
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(readFile).mockResolvedValue(JSON.stringify(partialState));
-      vi.mocked(writeFile).mockResolvedValue(undefined);
+      seedDatabase(JSON.stringify(partialState));
 
       await storeManager.initialize();
 
       const state = storeManager.getState();
       expect(state.collections).toEqual([{ id: 'c1', name: 'Col' }]);
       expect(state.environments).toEqual([]);
-      expect(state.history).toEqual([]);
+      expect(storeManager.getHistory()).toEqual([]);
       expect(state.globals).toEqual({ variables: {} });
       expect(state.hasCompletedThemeOnboarding).toBe(false);
     });
 
     it('writes to file after initialization to persist migrations', async () => {
       vi.mocked(existsSync).mockReturnValue(false);
-      vi.mocked(writeFile).mockResolvedValue(undefined);
 
       await storeManager.initialize();
 
@@ -165,7 +236,6 @@ describe('store-manager.ts', () => {
   describe('getState', () => {
     it('returns current in-memory state', async () => {
       vi.mocked(existsSync).mockReturnValue(false);
-      vi.mocked(writeFile).mockResolvedValue(undefined);
 
       await storeManager.initialize();
 
@@ -179,7 +249,6 @@ describe('store-manager.ts', () => {
   describe('setState', () => {
     it('merges updates into state (partial update)', async () => {
       vi.mocked(existsSync).mockReturnValue(false);
-      vi.mocked(writeFile).mockResolvedValue(undefined);
 
       await storeManager.initialize();
 
@@ -195,7 +264,6 @@ describe('store-manager.ts', () => {
 
     it('preserves complete large tab responses', async () => {
       vi.mocked(existsSync).mockReturnValue(false);
-      vi.mocked(writeFile).mockResolvedValue(undefined);
 
       await storeManager.initialize();
 
@@ -230,80 +298,49 @@ describe('store-manager.ts', () => {
       expect(state.openTabs[0].response!.body).toBe(largeBody);
     });
 
-    it('sanitizes history responses: preserves normal-sized response body', async () => {
+    it('keeps history out of generic updates and the state snapshot', async () => {
       vi.mocked(existsSync).mockReturnValue(false);
-      vi.mocked(writeFile).mockResolvedValue(undefined);
-
       await storeManager.initialize();
+      const entry = historyEntry(0, 'small body');
 
-      storeManager.setState({
-        history: [
-          {
-            id: 'h1',
-            request: {
-              id: 'r1',
-              name: 'R1',
-              method: 'GET',
-              url: '/',
-              headers: [],
-            },
-            response: {
-              status: 200,
-              statusText: 'OK',
-              headers: {},
-              body: 'some response body',
-              time: 50,
-              size: 100,
-              timestamp: Date.now(),
-            },
-            timestamp: new Date(),
-          },
-        ],
-      });
+      storeManager.setState({ history: [entry] });
+      expect(storeManager.getHistory()).toEqual([]);
 
-      const state = storeManager.getState();
-      expect(state.history[0].response.body).toBe('some response body');
+      storeManager.setHistory([entry]);
+      expect(storeManager.getHistory()[0].response.body).toBe('small body');
+      expect('history' in storeManager.getState()).toBe(false);
     });
 
-    it('preserves history bodies exceeding the former per-item cap', async () => {
+    it('rewrites only the files whose data changed', async () => {
       vi.mocked(existsSync).mockReturnValue(false);
-      vi.mocked(writeFile).mockResolvedValue(undefined);
-
       await storeManager.initialize();
 
-      const largeBody = 'x'.repeat(5_000_001);
-      storeManager.setState({
-        history: [
-          {
-            id: 'h2',
-            request: {
-              id: 'r2',
-              name: 'R2',
-              method: 'GET',
-              url: '/',
-              headers: [],
-            },
-            response: {
-              status: 200,
-              statusText: 'OK',
-              headers: {},
-              body: largeBody,
-              time: 50,
-              size: largeBody.length,
-              timestamp: Date.now(),
-            },
-            timestamp: new Date(),
-          },
-        ],
-      });
+      vi.mocked(rename).mockClear();
+      storeManager.setState({ environments: [] });
+      await storeManager.flush();
+      expect(writtenFiles()).toEqual([DB_PATH]);
+      // Saves that leave collections out keep them in the core file.
+      expect(readJson(DB_PATH).collections).toHaveLength(3);
 
-      const state = storeManager.getState();
-      expect(state.history[0].response.body).toBe(largeBody);
+      vi.mocked(rename).mockClear();
+      storeManager.setState({
+        notepad: { tabs: [], untitledCounter: 2 },
+      });
+      storeManager.setHistory([historyEntry(0, 'body')]);
+      await storeManager.flush();
+      expect(writtenFiles().sort()).toEqual(
+        [segment('history'), segment('notepad')].sort()
+      );
+      expect(readJson(DB_PATH)).not.toHaveProperty('notepad');
+      expect(readJson(segment('notepad'))).toEqual({
+        tabs: [],
+        untitledCounter: 2,
+      });
     });
   });
 
-  describe('flush', () => {
-    it('round-trips the latest 100 full responses and large tab bodies through JSON', async () => {
+  describe('response body migration', () => {
+    it('moves large history and tab bodies out of a legacy database', async () => {
       const largeBody = 'x'.repeat(6_000_000);
       const response: ApiResponse = {
         status: 200,
@@ -315,18 +352,9 @@ describe('store-manager.ts', () => {
         timestamp: Date.now(),
       };
       // Four large bodies exceed both former persistence limits.
-      const history: HistoryItem[] = Array.from({ length: 101 }, (_, i) => ({
-        id: `h-${i}`,
-        request: {
-          id: `r-${i}`,
-          name: `R${i}`,
-          method: 'GET',
-          url: '/',
-          headers: {},
-        },
-        response: { ...response, body: i < 4 ? largeBody : `body-${i}` },
-        timestamp: new Date(2026, 0, 1, 0, 0, 101 - i),
-      }));
+      const history = Array.from({ length: 101 }, (_, i) =>
+        historyEntry(i, i < 4 ? largeBody : `body-${i}`)
+      );
       const openTabs = [
         {
           id: 'tab1',
@@ -338,43 +366,82 @@ describe('store-manager.ts', () => {
           isModified: false,
         },
       ];
-
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(readFile).mockResolvedValue(
-        JSON.stringify({ history, openTabs })
+      seedDatabase(
+        JSON.stringify({ history, openTabs, notepad: { tabs: [] } })
       );
-      await storeManager.initialize();
-      expect(storeManager.getState().history).toHaveLength(100);
 
-      storeManager.setState({ history, openTabs });
-      await storeManager.flush();
-      const savedJson = vi.mocked(writeFile).mock.calls.at(-1)![1] as string;
-
-      vi.mocked(readFile).mockResolvedValue(savedJson);
       await storeManager.initialize();
 
-      const restored = storeManager.getState();
-      expect(restored.history).toHaveLength(100);
-      expect(restored.history[0].id).toBe('h-0');
-      expect(restored.history[99].id).toBe('h-99');
-      restored.history.forEach((item, i) => {
-        expect(item.response).toEqual(history[i].response);
-      });
-      expect(restored.openTabs[0].response).toEqual(response);
-      expect(restored.openTabs[0].restResponse).toEqual(response);
-      expect(restored.openTabs[0].soapResponse).toEqual(response);
+      // The core file no longer carries history, segments or large bodies.
+      const core = files.get(DB_PATH)!;
+      expect(core.length).toBeLessThan(100_000);
+      expect(JSON.parse(core)).not.toHaveProperty('history');
+      expect(JSON.parse(core)).not.toHaveProperty('notepad');
+      expect(readJson(segment('notepad'))).toEqual({ tabs: [] });
+
+      const assertDetached = (stored?: ApiResponse) => {
+        expect(stored?.body).toBe('');
+        expect(files.get(bodyPath(stored!.bodyRef!))).toBe(largeBody);
+      };
+      const persisted = readJson(segment('history')) as HistoryItem[];
+      expect(persisted).toHaveLength(100);
+      expect(persisted.map((item) => item.id)).toEqual(
+        history.slice(0, 100).map((item) => item.id)
+      );
+      persisted.slice(0, 4).forEach((item) => assertDetached(item.response));
+      expect(persisted[4].response.body).toBe('body-4');
+      const tab = storeManager.getState().openTabs[0];
+      [tab.response, tab.restResponse, tab.soapResponse].forEach(
+        assertDetached
+      );
+
+      // A restart reads the segments back without migrating again.
+      vi.mocked(rename).mockClear();
+      await storeManager.initialize();
+      expect(storeManager.getHistory()).toEqual(persisted);
+      expect(writtenFiles()).toEqual([DB_PATH]);
     });
 
+    it('lists bodies referenced by snapshots so cleanup keeps them', async () => {
+      vi.mocked(existsSync).mockReturnValue(true);
+      const entry = historyEntry(0, 'y'.repeat(20_000));
+      seedDatabase(JSON.stringify({ history: [entry] }));
+      await storeManager.initialize();
+      const ref = storeManager.getHistory()[0].response.bodyRef!;
+
+      storeManager.createSnapshot();
+      const backup = [...files.keys()].find((path) =>
+        /backups\/database-backup-[\d-]+\.json$/.test(path)
+      )!;
+      vi.mocked(readdirSync).mockReturnValue([
+        backup.split('/').pop() as never,
+      ]);
+
+      expect(JSON.parse(files.get(backup)!).history[0].response).toEqual(
+        expect.objectContaining({ body: '', bodyRef: ref })
+      );
+      expect(await storeManager.listBackupBodyRefs()).toEqual(new Set([ref]));
+    });
+  });
+
+  describe('flush', () => {
     it('reports a failed final draft flush and permits retry', async () => {
+      vi.mocked(existsSync).mockReturnValue(false);
+      await storeManager.initialize();
+      storeManager.setState({ environments: [] });
       vi.mocked(writeFile).mockRejectedValueOnce(new Error('Disk full'));
       await expect(storeManager.flush(true)).rejects.toThrow('Disk full');
-      vi.mocked(writeFile).mockResolvedValueOnce(undefined);
+      // The failed write leaves no partial file behind.
+      expect([...files.keys()].some((path) => path.endsWith('.tmp'))).toBe(
+        false
+      );
       await expect(storeManager.flush(true)).resolves.toBeUndefined();
+      expect(readJson(DB_PATH).environments).toEqual([]);
     });
 
     it('writes immediately without waiting for debounce', async () => {
       vi.mocked(existsSync).mockReturnValue(false);
-      vi.mocked(writeFile).mockResolvedValue(undefined);
 
       await storeManager.initialize();
 
@@ -390,7 +457,7 @@ describe('store-manager.ts', () => {
   describe('migrations / backward-compat', () => {
     it('keeps complete JSON Compare drafts and preserves warnings from older saves', async () => {
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(readFile).mockResolvedValue(
+      seedDatabase(
         JSON.stringify({
           jsonCompareUIState: { leftJson: '{"old":', leftTruncated: true },
         })
@@ -409,9 +476,7 @@ describe('store-manager.ts', () => {
         },
       });
       await storeManager.flush();
-      vi.mocked(readFile).mockResolvedValue(
-        vi.mocked(writeFile).mock.calls.at(-1)![1] as string
-      );
+      // Restart from what was written to disk.
       await storeManager.initialize();
       expect(storeManager.getState().jsonCompareUIState).toMatchObject({
         leftJson,
@@ -422,7 +487,7 @@ describe('store-manager.ts', () => {
 
     it('enables unordered arrays once on upgrade and keeps later preferences on restart', async () => {
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(readFile).mockResolvedValue(
+      seedDatabase(
         JSON.stringify({
           jsonCompareUIState: {
             leftJson: '[1,2]',
@@ -448,9 +513,7 @@ describe('store-manager.ts', () => {
         },
       });
       await storeManager.flush();
-      vi.mocked(readFile).mockResolvedValue(
-        vi.mocked(writeFile).mock.calls.at(-1)![1] as string
-      );
+      // Restart from what was written to disk.
       await storeManager.initialize();
       expect(storeManager.getState().jsonCompareUIState).toMatchObject({
         differencesPercent: 65,
@@ -460,10 +523,7 @@ describe('store-manager.ts', () => {
 
     it('file missing environments key gets default empty array', async () => {
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(readFile).mockResolvedValue(
-        JSON.stringify({ collections: [] })
-      );
-      vi.mocked(writeFile).mockResolvedValue(undefined);
+      seedDatabase(JSON.stringify({ collections: [] }));
 
       await storeManager.initialize();
 
@@ -472,10 +532,7 @@ describe('store-manager.ts', () => {
 
     it('file missing globals key gets default globals', async () => {
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(readFile).mockResolvedValue(
-        JSON.stringify({ collections: [] })
-      );
-      vi.mocked(writeFile).mockResolvedValue(undefined);
+      seedDatabase(JSON.stringify({ collections: [] }));
 
       await storeManager.initialize();
 
@@ -484,10 +541,7 @@ describe('store-manager.ts', () => {
 
     it('file missing mockServers key gets default mockServers state', async () => {
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(readFile).mockResolvedValue(
-        JSON.stringify({ collections: [] })
-      );
-      vi.mocked(writeFile).mockResolvedValue(undefined);
+      seedDatabase(JSON.stringify({ collections: [] }));
 
       await storeManager.initialize();
 
@@ -503,8 +557,7 @@ describe('store-manager.ts', () => {
       };
 
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(readFile).mockResolvedValue(JSON.stringify(existing));
-      vi.mocked(writeFile).mockResolvedValue(undefined);
+      seedDatabase(JSON.stringify(existing));
 
       await storeManager.initialize();
 
@@ -528,10 +581,7 @@ describe('store-manager.ts', () => {
         'ask-ai',
       ];
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(readFile).mockResolvedValue(
-        JSON.stringify({ navOrder: legacyNavOrder })
-      );
-      vi.mocked(writeFile).mockResolvedValue(undefined);
+      seedDatabase(JSON.stringify({ navOrder: legacyNavOrder }));
 
       await storeManager.initialize();
 
@@ -550,10 +600,7 @@ describe('store-manager.ts', () => {
         'ask-ai',
       ];
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(readFile).mockResolvedValue(
-        JSON.stringify({ navOrder: persisted })
-      );
-      vi.mocked(writeFile).mockResolvedValue(undefined);
+      seedDatabase(JSON.stringify({ navOrder: persisted }));
 
       await storeManager.initialize();
 
@@ -574,7 +621,6 @@ describe('store-manager.ts', () => {
   describe('backup operations', () => {
     it('listBackups returns empty array when backup dir does not exist', async () => {
       vi.mocked(existsSync).mockReturnValue(false);
-      vi.mocked(writeFile).mockResolvedValue(undefined);
 
       await storeManager.initialize();
 
@@ -586,7 +632,6 @@ describe('store-manager.ts', () => {
 
     it('listBackups returns sorted backups (newest first)', async () => {
       vi.mocked(existsSync).mockReturnValue(false);
-      vi.mocked(writeFile).mockResolvedValue(undefined);
       await storeManager.initialize();
 
       // Now set up for listBackups call
@@ -606,7 +651,6 @@ describe('store-manager.ts', () => {
 
     it('listBackups respects the limit parameter', async () => {
       vi.mocked(existsSync).mockReturnValue(false);
-      vi.mocked(writeFile).mockResolvedValue(undefined);
       await storeManager.initialize();
 
       vi.mocked(existsSync).mockReturnValue(true);
@@ -622,7 +666,6 @@ describe('store-manager.ts', () => {
 
     it('restoreBackup throws when backup file does not exist', async () => {
       vi.mocked(existsSync).mockReturnValue(false);
-      vi.mocked(writeFile).mockResolvedValue(undefined);
       await storeManager.initialize();
 
       vi.mocked(existsSync).mockReturnValue(false);

@@ -1,6 +1,8 @@
 import { app, BrowserWindow, dialog } from 'electron';
 import { windowManager } from './modules/window-manager';
+import { LockedVariables } from './modules/environment-storage';
 import { storeManager } from './modules/store-manager';
+import { historyStore } from './modules/history-store';
 import { ipcManager } from './modules/ipc-manager';
 import { cancelAllCurl } from './modules/curl-executor';
 import { aiEngine } from './modules/ai-engine';
@@ -72,6 +74,7 @@ class RestbroApp {
     await Promise.all([storeManager.initialize(), aiEngine.initialize()]);
 
     storeManager.startAutoBackup();
+    historyStore.startMaintenance();
     ipcManager.initialize();
     updateManager.initialize();
     menuManager.build();
@@ -165,6 +168,7 @@ class RestbroApp {
     await disposeSwaggerPreviewServer();
     await storeManager.flush();
     storeManager.stopAutoBackup();
+    historyStore.stopMaintenance();
     await aiEngine.flush();
     // If an update was downloaded, install it on quit so next launch is updated
     if (updateManager.isUpdateReady()) {
@@ -179,6 +183,7 @@ class RestbroApp {
     await disposeSwaggerPreviewServer();
     await storeManager.flush();
     storeManager.stopAutoBackup();
+    historyStore.stopMaintenance();
     await aiEngine.flush();
     updateManager.destroy();
     app.quit();
@@ -190,5 +195,13 @@ const restbroApp = new RestbroApp();
 // Electron can load the compiled entry through its module loader without
 // assigning require.main. Only bootstrap inside an Electron main process.
 if (process.type === 'browser') {
-  restbroApp.initialize().catch(console.error);
+  restbroApp.initialize().catch((error) => {
+    dialog.showErrorBox(
+      'Restbro could not start',
+      error instanceof LockedVariables
+        ? error.message
+        : 'Check workspace access and reopen Restbro.'
+    );
+    app.exit(1);
+  });
 }

@@ -34,6 +34,31 @@ export interface ExportDialogOptions {
   globals: Globals | undefined;
 }
 
+function createSectionLabel(
+  title: string,
+  setAll?: (checked: boolean) => void
+): HTMLDivElement {
+  const label = document.createElement('div');
+  label.className = 'export-collections-dialog__section-label';
+  label.textContent = title;
+  if (!setAll) return label;
+
+  for (const checked of [true, false]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'export-collections-dialog__link-btn';
+    button.textContent = checked ? 'Select all' : 'Deselect all';
+    button.setAttribute(
+      'aria-label',
+      `${button.textContent} ${title.toLowerCase()}`
+    );
+    button.addEventListener('click', () => setAll(checked));
+    if (!checked) label.append(' · ');
+    label.appendChild(button);
+  }
+  return label;
+}
+
 /**
  * Shows a modal for the user to choose which collections, environments, and globals to export.
  * Collections: tree with checkboxes (checking a folder includes it and all descendants).
@@ -49,7 +74,6 @@ export function showExportDialog(
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 
   const checkedCollectionIds = new Set<string>(collections.map((c) => c.id));
-  const checkedEnvironmentIds = new Set<string>(environments.map((e) => e.id));
   const expandedFolderIds = new Set<string>(); // collapsed by default
   let includeGlobals = true;
 
@@ -81,21 +105,6 @@ export function showExportDialog(
     // --- Collections section ---
     const collSection = document.createElement('div');
     collSection.className = 'export-collections-dialog__section';
-    const collLabel = document.createElement('div');
-    collLabel.textContent = 'Collections';
-    collLabel.className = 'export-collections-dialog__section-label';
-    const selectAllColl = document.createElement('button');
-    selectAllColl.textContent = 'Select all';
-    selectAllColl.type = 'button';
-    selectAllColl.className = 'export-collections-dialog__link-btn';
-    const deselectAllColl = document.createElement('button');
-    deselectAllColl.textContent = 'Deselect all';
-    deselectAllColl.type = 'button';
-    deselectAllColl.className = 'export-collections-dialog__link-btn';
-    collLabel.appendChild(selectAllColl);
-    collLabel.appendChild(document.createTextNode(' \u00B7 '));
-    collLabel.appendChild(deselectAllColl);
-
     const collTree = document.createElement('div');
     collTree.className = 'export-collections-dialog__tree';
 
@@ -225,12 +234,9 @@ export function showExportDialog(
 
     renderCollectionTree();
 
-    selectAllColl.addEventListener('click', () => {
-      collections.forEach((c) => checkedCollectionIds.add(c.id));
-      syncCheckboxesFromSet();
-    });
-    deselectAllColl.addEventListener('click', () => {
-      checkedCollectionIds.clear();
+    const collLabel = createSectionLabel('Collections', (checked) => {
+      if (checked) collections.forEach((c) => checkedCollectionIds.add(c.id));
+      else checkedCollectionIds.clear();
       syncCheckboxesFromSet();
     });
 
@@ -241,22 +247,15 @@ export function showExportDialog(
     // --- Environments section ---
     const envSection = document.createElement('div');
     envSection.className = 'export-collections-dialog__section';
-    const envLabel = document.createElement('div');
-    envLabel.textContent = 'Environments';
-    envLabel.className = 'export-collections-dialog__section-label';
     const envList = document.createElement('div');
     envList.className = 'export-collections-dialog__list';
-    environments.forEach((env) => {
+    const envRows = environments.map((env) => {
       const label = document.createElement('label');
       label.className = 'export-collections-dialog__check-row';
       const cb = document.createElement('input');
       cb.type = 'checkbox';
       cb.checked = true;
       cb.dataset.envId = env.id;
-      cb.addEventListener('change', () => {
-        if (cb.checked) checkedEnvironmentIds.add(env.id);
-        else checkedEnvironmentIds.delete(env.id);
-      });
       const icon = createIconElement('globe', {
         style: { width: '14px', height: '14px' },
       });
@@ -267,7 +266,17 @@ export function showExportDialog(
       label.appendChild(icon);
       label.appendChild(name);
       envList.appendChild(label);
+      return { id: env.id, checkbox: cb };
     });
+    function setAllEnvironments(checked: boolean): void {
+      envRows.forEach(({ checkbox }) => {
+        checkbox.checked = checked;
+      });
+    }
+    const envLabel = createSectionLabel(
+      'Environments',
+      envRows.length ? setAllEnvironments : undefined
+    );
     envSection.appendChild(envLabel);
     envSection.appendChild(envList);
     body.appendChild(envSection);
@@ -318,7 +327,9 @@ export function showExportDialog(
       cleanup();
       resolve({
         collectionIds: rootIds,
-        environmentIds: Array.from(checkedEnvironmentIds),
+        environmentIds: envRows
+          .filter(({ checkbox }) => checkbox.checked)
+          .map(({ id }) => id),
         includeGlobals,
       });
     });

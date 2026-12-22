@@ -8,7 +8,7 @@
 - Public site: <https://restbro.com>. Releases: GitHub Releases.
 - **Stack:** Electron 45 + TypeScript 5 + Webpack 5 + vanilla TS renderer (with isolated React/MUI islands for a few features such as JSON Compare). Monaco editor, CodeMirror 6, and a JSON comparison worker.
 - **Process model:** classic Electron three-tier — `main` (Node.js, trusted) ↔ `preload` (contextBridge) ↔ `renderer` (sandboxed browser). See [docs/architecture.md](docs/architecture.md).
-- **Persistence:** single JSON file at `app.getPath('userData')/database.json` managed by `StoreManager` (debounced writes, `flush()` on quit). No SQLite, no localStorage.
+- **Persistence:** `StoreManager` owns `app.getPath('userData')/database.json` (core state), per-key segment files under `store/` and large response bodies under `response-bodies/` (debounced writes of changed files only, atomic, `flush()` on quit). No SQLite, no localStorage.
 
 ## 2. Quick start (commands you'll actually run)
 
@@ -54,7 +54,9 @@ src/
 │   ├── index.ts                # boot: store → AI → IPC → window; flush() on quit
 │   └── modules/                # one concern per file (≤ 300 lines each)
 │       ├── ipc-manager.ts          # registers all whitelisted IPC handlers
-│       ├── store-manager.ts        # database.json, debounced writes
+│       ├── store-manager.ts        # database.json + store/ segments, debounced writes
+│       ├── history-store.ts        # request history + response body cleanup
+│       ├── response-body-store.ts  # large response bodies, one file each
 │       ├── window-manager.ts       # BrowserWindow + security flags
 │       ├── request-builder.ts      # assemble req, resolve {{vars}}, headers
 │       ├── request-manager.ts      # request lifecycle + cancellation
@@ -121,9 +123,10 @@ Tests live in `__tests__/` folders next to the code (`src/main/modules/__tests__
 ## 7. Subsystem rules
 
 ### Persistence (`store-manager.ts`)
-- `database.json` with debounced writes; always `flush()` on shutdown.
+- `database.json` plus `store/<key>.json` segments with debounced writes of only the changed files; always `flush()` on shutdown. Never make a routine save re-serialize large or unrelated data on the main thread — it blocks keyboard input app-wide.
 - Migrations are **additive**: merge loaded data into `defaultState`; never break older shapes.
-- Save the latest 100 history entries with complete captured response bodies and metadata. Do not strip bodies by size; open-tab responses also survive restarts in full.
+- Save the latest 100 history entries with complete captured response bodies and metadata. Do not strip bodies by size; open-tab responses also survive restarts in full. Large bodies are stored once in `response-bodies/` and referenced by `bodyRef`; history goes through `history:*` IPC, not `store:set`.
+- Collections stay in `database.json`. The renderer sends them only when they changed (a single request edit goes through `collection:update`), and main treats collection items as immutable so their cached JSON can be reused.
 - Don't delete or overwrite collections/requests without explicit user confirmation.
 
 ### Networking (`request-builder.ts`, `request-manager.ts`)

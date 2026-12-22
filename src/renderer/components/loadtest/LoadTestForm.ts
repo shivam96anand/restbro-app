@@ -1,3 +1,8 @@
+import {
+  enabled,
+  effectiveEnvironment,
+  selectedEnvironment,
+} from '../../../shared/environment-values';
 import { TargetAdHocEditor } from './TargetAdHocEditor';
 import {
   ApiRequest,
@@ -16,6 +21,8 @@ export class LoadTestForm {
   private environments: Environment[] = [];
   private globals: { variables: Record<string, string> } = { variables: {} };
   private suspended = false;
+  private manuallySelected = false;
+  private initialActive?: string;
   private selectedEnvironmentId: string | undefined;
   private expandedFolders = new Set<string>();
   private selectedRequestId: string | null = null;
@@ -37,6 +44,7 @@ export class LoadTestForm {
       // variables/OAuth resolve the same way a normal "Send" would, unless the
       // user already picked one (e.g. when restoring a previous run).
       if (this.selectedEnvironmentId === undefined) {
+        this.initialActive = state.activeEnvironmentId;
         this.selectedEnvironmentId = state.activeEnvironmentId ?? '';
       }
       this.renderEnvironmentOptions();
@@ -53,15 +61,27 @@ export class LoadTestForm {
    * {{variables}} are colored and their hover tooltips show the right values.
    */
   private updateEditorVariableContext(): void {
+    if (!this.manuallySelected && !this.initialActive) {
+      this.selectedEnvironmentId =
+        selectedEnvironment(
+          { environments: this.environments, collections: this.collections },
+          this.selectedCollectionId ?? undefined
+        )?.id ?? '';
+      this.renderEnvironmentOptions();
+    }
     const env = this.selectedEnvironmentId
-      ? this.environments.find((e) => e.id === this.selectedEnvironmentId)
+      ? effectiveEnvironment(this.environments, this.selectedEnvironmentId)
       : undefined;
     const folderVars = buildFolderVars(
       this.selectedCollectionId || undefined,
       this.collections
     );
     if (!this.suspended)
-      this.targetEditor.setVariableContext(env, this.globals, folderVars);
+      this.targetEditor.setVariableContext(
+        enabled(env),
+        enabled(this.globals),
+        folderVars
+      );
   }
 
   private renderEnvironmentOptions(): void {
@@ -325,6 +345,7 @@ export class LoadTestForm {
       '#loadtest-environment'
     );
     environmentSelect?.addEventListener('change', (e) => {
+      this.manuallySelected = true;
       this.selectedEnvironmentId = (e.target as HTMLSelectElement).value;
       this.updateEditorVariableContext();
     });

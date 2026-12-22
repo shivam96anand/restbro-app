@@ -1,3 +1,6 @@
+import { mergeImportedGlobals } from './importers/restbro';
+import { registerEnvironmentHandlers } from './environment-ipc';
+import { enabled, selectedEnvironment } from '../../shared/environment-values';
 import {
   ipcMain,
   dialog,
@@ -14,6 +17,7 @@ import { buildFolderVars } from './variables';
 import { approvedPaths, FILE_ACCESS_DENIED_MESSAGE } from './approved-paths';
 import { requestManager } from './request-manager';
 import { registerLoadTestHandlers } from './loadtest-ipc';
+import { registerHistoryHandlers } from './history-ipc';
 import { oauthManager } from './oauth';
 import { aiEngine } from './ai-engine';
 import { mockServerManager } from './mock-server-manager';
@@ -53,6 +57,8 @@ import {
 class IpcManager {
   initialize(): void {
     registerCertificateHandlers();
+    registerEnvironmentHandlers();
+    registerHistoryHandlers();
     ipcMain.handle(IPC_CHANNELS.STORE_GET, (): AppState => {
       return storeManager.getState();
     });
@@ -62,10 +68,8 @@ class IpcManager {
       (_, collectionId?: string): VariableContext => {
         const state = storeManager.getState();
         return {
-          activeEnvironment: state.environments.find(
-            (env) => env.id === state.activeEnvironmentId
-          ),
-          globals: state.globals,
+          activeEnvironment: selectedEnvironment(state, collectionId),
+          globals: enabled(state.globals),
           folderVars: buildFolderVars(collectionId, state.collections),
         };
       }
@@ -573,23 +577,10 @@ class IpcManager {
             activeEnvironmentId = preview.environments[0].id;
           }
 
-          // Merge imported globals if present
-          const updatedGlobals = { ...state.globals };
-          if (
-            preview.globals?.variables &&
-            Object.keys(preview.globals.variables).length > 0
-          ) {
-            updatedGlobals.variables = {
-              ...(updatedGlobals.variables || {}),
-              ...preview.globals.variables,
-            };
-            if (preview.globals.variableDescriptions) {
-              updatedGlobals.variableDescriptions = {
-                ...(updatedGlobals.variableDescriptions || {}),
-                ...preview.globals.variableDescriptions,
-              };
-            }
-          }
+          const updatedGlobals = mergeImportedGlobals(
+            state.globals ?? { variables: {} },
+            preview.globals
+          );
 
           storeManager.setState({
             collections: updatedCollections,

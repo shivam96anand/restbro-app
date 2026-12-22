@@ -190,4 +190,36 @@ describe('reopening saved requests', () => {
     openSaved();
     expect(tabs.getActiveTab()!.request.url).toBe(newUrl);
   });
+
+  it('loads a large stored response before reopening and keeps click order', async () => {
+    const large = '{"items":"' + 'z'.repeat(20_000) + '"}';
+    const get = vi.fn(async () => new TextEncoder().encode(large));
+    Object.assign(window, { restbro: { responseBodies: { get } } });
+    try {
+      history.setHistory([
+        {
+          id: 'stored',
+          request,
+          response: { ...response, body: '', bodyRef: 'ref-1' },
+          timestamp: new Date(),
+        },
+      ]);
+      const other = { ...request, id: 'other', name: 'Other' };
+
+      openSaved();
+      emit('open-request-in-tab', { request: other });
+      expect(tabs.getTabs()).toHaveLength(0);
+      await vi.runAllTimersAsync();
+
+      expect(get).toHaveBeenCalledWith('ref-1');
+      expect(tabs.getTabs().map((tab) => tab.request.id)).toEqual([
+        'orders',
+        'other',
+      ]);
+      expect(tabs.getActiveTab()!.request.id).toBe('other');
+      expect(tabs.getTabs()[0].response!.body).toBe(large);
+    } finally {
+      delete (window as { restbro?: unknown }).restbro;
+    }
+  });
 });

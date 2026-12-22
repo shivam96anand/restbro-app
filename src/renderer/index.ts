@@ -26,6 +26,7 @@ import { HistoryPanel } from './components/history-panel';
 import { SendOptionsManager } from './components/request/send-options-manager';
 import { ThemeManager } from './utils/theme-manager';
 import { resizeManager } from './utils/resize-manager';
+import { saveSelection } from './components/environments/save-selection';
 import { EnvironmentManager } from './components/environments/environment-manager';
 import { ImportManager } from './components/import/import-manager';
 import { setupEventListeners } from './event-listeners';
@@ -34,10 +35,8 @@ import { BackupManager } from './components/backup-manager';
 import { ThemeOnboarding } from './components/theme-onboarding';
 import { LayoutToggleManager } from './components/layout-toggle-manager';
 import { SettingsModal } from './components/settings/settings-modal';
-import {
-  sanitizeHistoryForPersistence,
-  sanitizeTabsForPersistence,
-} from './utils/response-persistence';
+import { responseBodies } from './utils/response-bodies';
+import { CollectionsSync } from './components/collections/collections-sync';
 import { hydrateBodyFontSize } from './utils/body-font-size';
 import { warmUpMonacoLanguages } from './components/request/monaco-tokenization';
 
@@ -71,9 +70,13 @@ class RestbroRenderer {
   private speedTestManager: SpeedTestManager;
   private toastManager: ToastManager;
   private historyPanel: HistoryPanel;
+  /** Created first so it sees every `collections-changed` event. */
+  private collectionsSync = new CollectionsSync();
   private sendOptionsManager!: SendOptionsManager;
   private loadingWorkspace = true;
-  private lastQueuedHistory?: ReturnType<HistoryManager['getHistory']>;
+  /** Saves run one at a time so an older snapshot never lands last. */
+  private saveChain: Promise<void> = Promise.resolve();
+  private queuedSave: Promise<void> | null = null;
   private autoSaveTimer: number | null = null;
 
   constructor() {
@@ -147,7 +150,34 @@ class RestbroRenderer {
     this.requestManager.initialize();
     this.responseManager.initialize();
     this.historyManager.initialize();
-    this.environmentManager.initialize();
+    this.environmentManager.initialize(() => ({
+      collections: this.collectionsManager.getCollections(),
+      tabs: this.tabsManager.getTabs(),
+      active: this.tabsManager.getActiveTab(),
+      open: (request, id) => {
+        document.dispatchEvent(
+          new CustomEvent('switch-to-tab', { detail: { tab: 'api' } })
+        );
+        this.tabsManager.openRequestInTab(request, id);
+      },
+      save: () => {
+        document.dispatchEvent(new CustomEvent('environment-changed'));
+        document.dispatchEvent(
+          new CustomEvent('tab-changed', {
+            detail: { activeTab: this.tabsManager.getActiveTab() },
+          })
+        );
+        void this.saveState();
+      },
+    }));
+    document
+      .getElementById('response-save-variable')
+      ?.addEventListener('click', () =>
+        saveSelection(
+          this.responseManager.selectedText(),
+          this.environmentManager
+        )
+      );
     this.backupManager.initialize();
     this.askAiTab.initialize();
     this.curlToolManager.initialize();
@@ -191,17 +221,17 @@ class RestbroRenderer {
   private async loadInitialState(): Promise<void> {
     this.loadingWorkspace = true;
     try {
+      const history = this.historyManager
+        .load()
+        .catch((error) => console.error('Failed to load history:', error));
       const state = await window.restbro.store.get();
       this.themeManager.setTheme(state.theme);
       this.appManager.setNavOrder(state.navOrder);
       await this.collectionsManager.setCollections(state.collections);
-      this.tabsManager.setTabs(
-        state.openTabs,
-        state.activeTabId,
-        state.collections
-      );
-      this.historyManager.setHistory((state as any).history || []);
-      this.lastQueuedHistory = this.historyManager.getHistory();
+      // Open tabs persist large response bodies by reference.
+      const openTabs = await responseBodies.hydrateTabs(state.openTabs ?? []);
+      this.tabsManager.setTabs(openTabs, state.activeTabId, state.collections);
+      await history;
       this.historyManager.setClearedResponses(
         (state as any).clearedResponses || {}
       );
@@ -257,21 +287,48 @@ class RestbroRenderer {
     await this.loadInitialState();
   }
 
-  private async saveState(): Promise<void> {
-    if (this.loadingWorkspace) return;
-    const history = this.historyManager.getHistory();
-    const historyChanged = history !== this.lastQueuedHistory;
-    try {
-      const tabs = this.tabsManager.getTabs();
+  private saveState(): Promise<void> {
+    if (this.loadingWorkspace) return Promise.resolve();
+    // A save that has not started yet will read the latest state; join it.
+    if (this.queuedSave) return this.queuedSave;
+    const queued = this.saveChain.then(() => {
+      this.queuedSave = null;
+      return this.writeState();
+    });
+    this.queuedSave = queued;
+    this.saveChain = queued;
+    return queued;
+  }
 
+  private async writeState(): Promise<void> {
+    if (this.loadingWorkspace) return;
+    const changes = this.collectionsSync.take();
+    try {
+      // History is persisted by HistoryManager through its own channel, and
+      // large tab bodies are stored once: routine saves stay small.
+      const openTabs = await responseBodies.detachTabs(
+        this.tabsManager.getTabs()
+      );
+      const collections = this.collectionsManager.getCollections();
+      if (!changes.full) {
+        // A request edit replaces one saved item, not the whole list.
+        await Promise.all(
+          changes.edited.map((id) => {
+            const item = collections.find((c) => c.id === id);
+            return (
+              item &&
+              window.restbro.collection.update(id, {
+                name: item.name,
+                request: item.request,
+              })
+            );
+          })
+        );
+      }
       const state = {
-        collections: this.collectionsManager.getCollections(),
-        openTabs: sanitizeTabsForPersistence(tabs),
-        // HistoryManager replaces the list on changes. Routine edits need not
-        // copy up to 100 full response bodies across the process boundary.
-        ...(historyChanged && {
-          history: sanitizeHistoryForPersistence(history),
-        }),
+        // Main already holds the list unless something beyond an edit changed.
+        ...(changes.full && { collections }),
+        openTabs,
         activeTabId: this.tabsManager.getActiveTabId(),
         theme: this.themeManager.getCurrentTheme(),
         navOrder: this.appManager.getNavOrder(),
@@ -279,11 +336,9 @@ class RestbroRenderer {
         activeEnvironmentId: this.environmentManager.getActiveEnvironmentId(),
         clearedResponses: this.historyManager.getClearedResponses(),
       };
-      this.lastQueuedHistory = history;
       await window.restbro.store.set(state);
     } catch (error) {
-      if (historyChanged && history === this.lastQueuedHistory)
-        this.lastQueuedHistory = undefined;
+      this.collectionsSync.restore(changes);
       console.error('Failed to save state:', error);
     }
   }

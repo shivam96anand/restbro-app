@@ -110,7 +110,13 @@ export class ResponseTabs {
     exportBtn.addEventListener('click', () => this.onExportCallback?.());
 
     actionsGroup.appendChild(searchBtn);
-    actionsGroup.appendChild(copyBtn);
+    const variable = this.createActionIcon(
+      'response-save-variable',
+      'Save selection as variable',
+      '<path d="M9 3H7v6l-3 3 3 3v6h2M15 3h2v6l3 3-3 3v6h-2"/>'
+    );
+    variable.onmousedown = (e) => e.preventDefault();
+    actionsGroup.append(variable, copyBtn);
     actionsGroup.appendChild(exportBtn);
     tabRow.appendChild(actionsGroup);
     this.actionsGroup = actionsGroup;

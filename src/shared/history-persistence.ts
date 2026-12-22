@@ -10,5 +10,6 @@ export const HISTORY_ITEM_LIMIT = 100;
 export function sanitizeHistoryForPersistence(
   history: HistoryItem[]
 ): HistoryItem[] {
-  return history.slice(0, HISTORY_ITEM_LIMIT);
+  // Loaded from disk: tolerate a malformed file instead of failing startup.
+  return Array.isArray(history) ? history.slice(0, HISTORY_ITEM_LIMIT) : [];
 }

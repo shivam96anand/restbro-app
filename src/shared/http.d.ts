@@ -108,4 +108,9 @@ export interface ApiResponse {
   truncated?: boolean;
   /** Original (uncompressed) body size when `truncated` is true. */
   truncatedSize?: number;
+  /**
+   * Id of this body in the main-process response body store. Persisted copies
+   * of large responses carry only this reference and an empty `body`.
+   */
+  bodyRef?: string;
 }

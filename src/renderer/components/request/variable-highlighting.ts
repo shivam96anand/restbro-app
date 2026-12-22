@@ -161,7 +161,7 @@ export function addVariableHighlighting(
       : placeholder;
 
     // Resolve variable to determine if it's defined
-    const { value, source } = resolveVariable(
+    const { value, source, secret } = resolveVariable(
       variable.name,
       activeEnvironment,
       globals,
@@ -204,7 +204,9 @@ export function addVariableHighlighting(
         variable.name,
         value,
         source,
-        handleCopy
+        handleCopy,
+        undefined,
+        secret
       );
       setGlobalTooltip(tooltip);
       document.body.appendChild(tooltip);

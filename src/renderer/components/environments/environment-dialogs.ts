@@ -1,3 +1,13 @@
+import { integrations, collectionDefaults } from './environment-integrations';
+import {
+  requestList,
+  usesKey,
+  Workspace,
+} from '../../../shared/environment-usage';
+import { showConfirmDialog } from '../../utils/confirm-dialog';
+import { action } from './controls';
+import { compareEnvironments } from './environment-compare';
+import { showUsages } from './environment-usage';
 import { Environment, Globals } from '../../../shared/types';
 import { modal } from '../../utils/modal';
 import {
@@ -15,6 +25,7 @@ import {
 const AUTO_SAVE_DELAY_MS = 400;
 
 export class EnvironmentDialogs {
+  workspace?: () => Workspace;
   private onShowError: (message: string) => void;
 
   constructor(onShowError: (message: string) => void) {
@@ -41,7 +52,9 @@ export class EnvironmentDialogs {
     environments: Environment[],
     activeEnvironmentId?: string,
     onEnvironmentsDeleted?: (deletedIds: string[]) => void | Promise<void>,
-    onAutoSave?: (result: EnvironmentDialogResult) => void | Promise<void>
+    onAutoSave?: (
+      result: EnvironmentDialogResult
+    ) => void | Promise<void | boolean>
   ): Promise<EnvironmentDialogResult | null> {
     // Load globals from store
     let loadedGlobals: Globals = { variables: {}, variableDescriptions: {} };
@@ -63,10 +76,11 @@ export class EnvironmentDialogs {
       const state: EnvironmentDialogState = {
         workingEnvs: [
           ...environments.map((e) => ({
-            ...e,
+            ...structuredClone(e),
             variables: { ...e.variables },
             variableDescriptions: { ...(e.variableDescriptions || {}) },
             variableSecrets: { ...(e.variableSecrets || {}) },
+            variableDisabled: { ...e.variableDisabled },
           })),
         ],
         workingActiveId: activeEnvironmentId,
@@ -80,13 +94,14 @@ export class EnvironmentDialogs {
             ...(loadedGlobals.variableDescriptions || {}),
           },
           variableSecrets: { ...(loadedGlobals.variableSecrets || {}) },
+          variableDisabled: { ...loadedGlobals.variableDisabled },
         },
         activeTab: 'environments',
       };
 
       let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
-      const cleanup = () => {
+      const cleanup = (): void => {
         if (autoSaveTimer !== null) {
           clearTimeout(autoSaveTimer);
         }
@@ -102,7 +117,7 @@ export class EnvironmentDialogs {
           state.workingGlobals
         );
 
-      const scheduleAutoSave = () => {
+      const scheduleAutoSave = (): void => {
         if (autoSaveTimer !== null) {
           clearTimeout(autoSaveTimer);
         }
@@ -112,7 +127,7 @@ export class EnvironmentDialogs {
         }, AUTO_SAVE_DELAY_MS);
       };
 
-      const handleClose = () => {
+      const handleClose = (): void => {
         // A pending timer means the latest edits are not persisted yet; hand
         // them back so the caller saves them one final time.
         const pending = autoSaveTimer !== null;
@@ -120,19 +135,23 @@ export class EnvironmentDialogs {
         resolve(pending ? snapshot() : null);
       };
 
-      const setActive = (env: Environment) => {
+      const setActive = (env: Environment): void => {
         state.workingActiveId = env.id;
         renderBody();
         scheduleAutoSave();
       };
 
-      const duplicateEnv = (env: Environment) => {
+      const duplicateEnv = (env: Environment): void => {
         const copy: Environment = {
+          parentId: env.parentId,
+          protection: env.protection,
           id: crypto.randomUUID(),
           name: `${env.name} Copy`,
           variables: { ...env.variables },
           variableDescriptions: { ...env.variableDescriptions },
           variableSecrets: { ...env.variableSecrets },
+          variableDisabled: { ...env.variableDisabled },
+          color: env.color,
         };
         state.workingEnvs.push(copy);
         state.selectedEnvId = copy.id;
@@ -140,8 +159,22 @@ export class EnvironmentDialogs {
         scheduleAutoSave();
       };
 
-      const deleteEnv = (env: Environment) => {
-        if (!confirm(`Delete environment "${env.name}"?`)) return;
+      const deleteEnv = async (env: Environment): Promise<void> => {
+        if (state.workingEnvs.some((e) => e.parentId === env.id)) {
+          this.onShowError(
+            'Choose a different parent for child environments first.'
+          );
+          return;
+        }
+        if (
+          !(await showConfirmDialog({
+            title: 'Delete environment?',
+            message: env.name,
+            destructive: true,
+            confirmLabel: 'Delete',
+          }))
+        )
+          return;
         state.workingEnvs = state.workingEnvs.filter(
           (item) => item.id !== env.id
         );
@@ -153,8 +186,35 @@ export class EnvironmentDialogs {
         void onEnvironmentsDeleted?.([env.id]);
       };
 
+      const refresh = (): void => {
+        renderBody();
+        scheduleAutoSave();
+      };
+      state.guardDelete = (key): Promise<boolean> | undefined => {
+        const workspace = this.workspace?.();
+        if (!workspace) return;
+        const count = new Set(
+          requestList(workspace)
+            .filter((r) =>
+              usesKey(
+                r.request,
+                key,
+                state.activeTab === 'globals' ? 'global' : 'env'
+              )
+            )
+            .map((r) => r.request.id)
+        ).size;
+        if (count)
+          return showConfirmDialog({
+            title: 'Variable in use',
+            message:
+              key + ' is referenced by ' + count + ' requests. Delete it?',
+            confirmLabel: 'Delete',
+            destructive: true,
+          });
+      };
       // Render function
-      const renderBody = () => {
+      const renderBody = (): void => {
         body.innerHTML = '';
 
         const selectedEnv = state.workingEnvs.find(
@@ -172,7 +232,7 @@ export class EnvironmentDialogs {
                 setActive:
                   state.workingActiveId === selectedEnv.id
                     ? undefined
-                    : () => setActive(selectedEnv),
+                    : (): void => setActive(selectedEnv),
                 duplicate: () => duplicateEnv(selectedEnv),
                 delete: () => deleteEnv(selectedEnv),
               }
@@ -184,7 +244,8 @@ export class EnvironmentDialogs {
           // Render globals panel
           const globalsPanel = EnvironmentDialogUI.createGlobalsPanel(
             state.workingGlobals,
-            scheduleAutoSave
+            scheduleAutoSave,
+            state.guardDelete
           );
           body.appendChild(globalsPanel);
           return;
@@ -235,9 +296,15 @@ export class EnvironmentDialogs {
         async () => {
           if (state.workingEnvs.length === 0) return;
 
-          const confirmed = confirm(
-            `Delete all ${state.workingEnvs.length} environment(s)? This cannot be undone.`
-          );
+          const confirmed = await showConfirmDialog({
+            title: 'Delete all environments?',
+            message:
+              'Remove ' +
+              state.workingEnvs.length +
+              ' environments permanently?',
+            destructive: true,
+            confirmLabel: 'Delete all',
+          });
           if (confirmed) {
             const deletedIds = state.workingEnvs.map((e) => e.id);
             state.workingEnvs = [];
@@ -249,6 +316,46 @@ export class EnvironmentDialogs {
         }
       );
 
+      const tools = header.lastElementChild!;
+      const compare = action('Compare', () => {
+        if (state.workingEnvs.length < 2) {
+          this.onShowError('Create a second environment to compare.');
+          return;
+        }
+        compareEnvironments(state.workingEnvs, state.selectedEnvId, refresh);
+      });
+      if (this.workspace)
+        tools.prepend(
+          action('Find usages', () =>
+            showUsages(state, this.workspace!(), refresh, handleClose)
+          )
+        );
+      tools.prepend(compare);
+      if (this.workspace)
+        tools.prepend(
+          action(
+            'Defaults',
+            () =>
+              collectionDefaults(state, this.workspace!().collections, refresh),
+            'Collection defaults'
+          )
+        );
+      tools.prepend(
+        action('Import / Export', () => {
+          if (state.activeTab === 'environments' && !state.selectedEnvId) {
+            this.onShowError('Create an environment first.');
+            return;
+          }
+          integrations(state, refresh, async () => {
+            if (autoSaveTimer !== null) {
+              clearTimeout(autoSaveTimer);
+              autoSaveTimer = null;
+            }
+            if ((await onAutoSave?.(snapshot())) === false)
+              throw new Error('Save failed.');
+          });
+        })
+      );
       // Handle overlay click to close
       overlay.addEventListener('click', (e) => {
         if (e.target === overlay) {
@@ -292,6 +399,9 @@ export class EnvironmentDialogs {
 
     const dialog = document.createElement('div');
     dialog.style.cssText = EnvironmentDialogStyles.dialog;
+    dialog.className = 'env-manager';
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-label', 'Manage Environments');
     // Focusable so Escape reaches the overlay listener even before the user
     // interacts with any field inside the dialog.
     dialog.tabIndex = -1;

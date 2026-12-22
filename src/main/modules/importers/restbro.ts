@@ -3,6 +3,7 @@
  */
 
 import { Collection, Environment, Globals } from '../../../shared/types';
+import { chain } from '../../../shared/environment-values';
 import { generateId } from './mappers';
 
 export interface RestbroExportData {
@@ -74,6 +75,48 @@ function reassignCollectionIds(
   return out;
 }
 
+// Sealed payloads belong only to this device's database and backups.
+function importedScope<T extends Globals>(scope: T): T {
+  const result: T & { sealedVariables?: unknown } = {
+    ...scope,
+    variables: { ...scope.variables },
+  };
+  delete result.sealedVariables;
+  return result;
+}
+
+/** Keep local secrets when the shared file contains blank placeholders. */
+export function mergeImportedGlobals(
+  current: Globals,
+  incoming?: Globals
+): Globals {
+  if (!incoming?.variables) return current;
+  const merged = importedScope(current);
+  for (const [key, value] of Object.entries(incoming.variables)) {
+    if (key === '__proto__') continue;
+    if (
+      Object.hasOwn(current.variables, key) &&
+      (current.variableSecrets?.[key] ||
+        (incoming.variableSecrets?.[key] && value === ''))
+    )
+      continue;
+    merged.variables[key] = value;
+    for (const field of [
+      'variableDisabled',
+      'variableSecrets',
+      'variableDescriptions',
+    ] as const) {
+      if (incoming[field] && Object.hasOwn(incoming[field], key)) {
+        if (!merged[field] || merged[field] === current[field]) {
+          Object.assign(merged, { [field]: { ...current[field] } });
+        }
+        Object.assign(merged[field]!, { [key]: incoming[field][key] });
+      }
+    }
+  }
+  return merged;
+}
+
 /**
  * Maps Restbro export to ImportResult shape. Assigns new IDs to avoid conflicts.
  */
@@ -98,14 +141,22 @@ export function mapRestbroExport(data: RestbroExportData): {
   };
 
   const environments: Environment[] = (data.environments ?? []).map((env) => ({
-    ...env,
+    ...importedScope(env),
     id: generateId(),
-    variables: { ...env.variables },
   }));
 
+  const ids = new Map(
+    (data.environments ?? []).map((env, i) => [env.id, environments[i].id])
+  );
+  for (const env of environments) {
+    if (env.parentId) env.parentId = ids.get(env.parentId);
+    if (env.defaultFor)
+      env.defaultFor = env.defaultFor.flatMap((id) => idMap.get(id) ?? []);
+  }
+  for (const env of environments) if (env.parentId) chain(env, environments);
   return {
     rootFolder,
     environments,
-    globals: data.globals,
+    globals: data.globals && importedScope(data.globals),
   };
 }

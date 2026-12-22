@@ -117,10 +117,23 @@ export class CollectionsCore {
       this.treeState.expandedFolders.add(folderId);
     }
 
-    // Persist the expanded folders state
-    this.statePersistence.saveExpandedFolders(this.treeState.expandedFolders);
+    // Persist the expanded folders state. During a search the set is a
+    // temporary one; the saved state comes back when the search clears.
+    if (!this.treeState.searchTerm) {
+      this.statePersistence.saveExpandedFolders(this.treeState.expandedFolders);
+    }
 
-    this.renderCollections();
+    if (!this.renderer.toggleFolder(folderId, this.treeState)) {
+      this.renderCollections();
+    }
+  }
+
+  /** Reflect selection changes on the rendered rows. */
+  private updateSelection(): void {
+    this.renderer.updateSelection(
+      this.selectedCollectionId,
+      this.activeRequestId
+    );
   }
 
   private setupKeyboardShortcuts(): void {
@@ -483,7 +496,7 @@ export class CollectionsCore {
     if (collection?.type === 'request' && collection.request) {
       this.activeRequestId = collection.request.id;
     }
-    this.renderCollections();
+    this.updateSelection();
 
     if (collection && collection.type === 'request' && collection.request) {
       const event = new CustomEvent('open-request-in-tab', {
@@ -619,7 +632,12 @@ export class CollectionsCore {
       requestCollection.updatedAt = new Date();
 
       const event = new CustomEvent('collections-changed', {
-        detail: { collections: this.collections, deferSave: source === 'edit' },
+        detail: {
+          collections: this.collections,
+          deferSave: source === 'edit',
+          // Only this item changed: it is saved without resending the list.
+          editedId: requestCollection.id,
+        },
       });
       document.dispatchEvent(event);
 
@@ -655,21 +673,21 @@ export class CollectionsCore {
   setSelectedCollection(collectionId: string): void {
     if (this.selectedCollectionId !== collectionId) {
       this.selectedCollectionId = collectionId;
-      this.renderCollections();
+      this.updateSelection();
     }
   }
 
   setActiveRequest(requestId?: string): void {
     if (this.activeRequestId !== requestId) {
       this.activeRequestId = requestId;
-      this.renderCollections();
+      this.updateSelection();
     }
   }
 
   clearSelection(): void {
     if (this.selectedCollectionId) {
       this.selectedCollectionId = undefined;
-      this.renderCollections();
+      this.updateSelection();
     }
   }
 }

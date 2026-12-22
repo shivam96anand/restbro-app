@@ -1,3 +1,7 @@
+import { selectedEnvironment } from '../../../shared/environment-values';
+import type { Workspace } from '../../../shared/environment-usage';
+import { inspectRequest } from './environment-usage';
+import { action, node } from './controls';
 import { Environment } from '../../../shared/types';
 import { EnvironmentDialogs } from './environment-dialogs';
 import { EnvironmentDialogResult } from './environment-drafts';
@@ -16,7 +20,44 @@ export class EnvironmentManager {
     this.dialogs = new EnvironmentDialogs(this.showError.bind(this));
   }
 
-  initialize(): void {
+  private updateBadge?: () => void;
+  private workspace?: () => Workspace;
+  initialize(workspace?: () => Workspace): void {
+    this.workspace = workspace;
+    this.dialogs.workspace = workspace;
+    if (workspace) {
+      const send = document.getElementById('send-request');
+      const label = node('span', 'env-target');
+      label.hidden = true;
+      send?.before(label);
+      const update = (): void => {
+        const w = workspace();
+        const env = selectedEnvironment(
+          {
+            environments: this.environments,
+            activeEnvironmentId: this.activeEnvironmentId,
+            collections: w.collections,
+          },
+          w.active?.collectionId
+        );
+        label.hidden = !env?.protection && (!env || !!this.activeEnvironmentId);
+        label.textContent = env
+          ? (env.protection === 'readonly'
+              ? 'Read-only · '
+              : env.protection
+                ? 'Protected · '
+                : 'Default · ') + env.name
+          : '';
+        label.title = label.textContent;
+      };
+      this.updateBadge = update;
+      for (const name of [
+        'environment-changed',
+        'tab-changed',
+        'collections-changed',
+      ])
+        document.addEventListener(name, update);
+    }
     this.createEnvironmentSwitcher();
   }
 
@@ -150,6 +191,23 @@ export class EnvironmentManager {
     container.appendChild(label);
     container.appendChild(select);
     container.appendChild(manageBtn);
+    if (this.workspace) {
+      container.append(
+        action(
+          '{ }',
+          async () => {
+            const w = this.workspace!();
+            const state = await window.restbro.store.get();
+            inspectRequest(
+              w,
+              selectedEnvironment(state, w.active?.collectionId),
+              state.globals ?? { variables: {} }
+            );
+          },
+          'Inspect variables in current request'
+        )
+      );
+    }
 
     // Replace the native (OS-themed) option popup with a themed dropdown.
     attachThemedSelect(select, {
@@ -166,6 +224,7 @@ export class EnvironmentManager {
   }
 
   private renderSwitcher(): void {
+    this.updateBadge?.();
     const select = document.getElementById(
       'environment-dropdown'
     ) as HTMLSelectElement;
@@ -177,17 +236,29 @@ export class EnvironmentManager {
     // Add "No Environment" option
     const noneOption = document.createElement('option');
     noneOption.value = '';
-    noneOption.textContent = 'No Environment';
+    noneOption.textContent = this.environments.some((e) => e.defaultFor?.length)
+      ? 'Collection default'
+      : 'No Environment';
     select.appendChild(noneOption);
 
     // Add environment options
     this.environments.forEach((env) => {
       const option = document.createElement('option');
       option.value = env.id;
-      option.textContent = env.name;
+      option.textContent =
+        env.name +
+        (env.protection === 'readonly'
+          ? ' · Read-only'
+          : env.protection
+            ? ' · Protected'
+            : '');
       select.appendChild(option);
     });
 
+    const color = this.getActiveEnvironment()?.color;
+    select.style.borderLeft = color
+      ? '4px solid var(--' + color + '-color)'
+      : '';
     // Restore selection
     if (this.activeEnvironmentId) {
       select.value = this.activeEnvironmentId;
@@ -275,31 +346,33 @@ export class EnvironmentManager {
   /** Persists a snapshot coming from the Manage Environments dialog. */
   private async applyDialogResult(
     result: EnvironmentDialogResult
-  ): Promise<void> {
+  ): Promise<boolean> {
+    // The main process must accept the secret and protection settings before
+    // the switcher advertises them or the app's general autosave can see them.
+    if (!(await this.saveState(result))) return false;
     this.setEnvironments(result.environments);
-    this.setActiveEnvironment(result.activeEnvironmentId, true);
-    await this.saveState(result.globals);
-    // Notify other components that environments/variables changed
-    // This refreshes variable context for autocomplete and highlighting
+    this.setActiveEnvironment(result.activeEnvironmentId);
+    invalidateEnvironmentTokens();
+    if (result.globals)
+      document.dispatchEvent(new CustomEvent('globals-updated'));
     document.dispatchEvent(new CustomEvent('environment-changed'));
+    return true;
   }
 
-  private async saveState(globals?: {
-    variables: Record<string, string>;
-  }): Promise<void> {
+  private async saveState(result?: EnvironmentDialogResult): Promise<boolean> {
     try {
-      const updates: Record<string, any> = {
-        environments: this.environments,
-        activeEnvironmentId: this.activeEnvironmentId,
-      };
-      if (globals) {
-        updates.globals = globals;
-        // Dispatch event to notify other components that globals changed
-        document.dispatchEvent(new CustomEvent('globals-updated'));
-      }
-      await window.restbro.store.set(updates);
-    } catch (error) {
-      console.error('Failed to save environments:', error);
+      await window.restbro.store.set(
+        result ?? {
+          environments: this.environments,
+          activeEnvironmentId: this.activeEnvironmentId,
+        }
+      );
+      return true;
+    } catch {
+      this.showError(
+        'Environment changes could not be saved. Check your keychain and disk permissions.'
+      );
+      return false;
     }
   }
 

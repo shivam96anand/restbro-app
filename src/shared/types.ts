@@ -2,7 +2,14 @@ import type { NotepadFileInfo } from './notepad';
 import type { ApiRequest, ApiResponse, RequestMode } from './http';
 export type * from './http';
 import type { Environment, Globals, VariableContext } from './variable-context';
-export type { Environment, Globals, VariableContext } from './variable-context';
+export type {
+  Environment,
+  Globals,
+  VariableContext,
+  VaultImport,
+  EnvironmentResult,
+  DotenvImport,
+} from './variable-context';
 
 export type * from './certificates';
 import type { LoadTestHistoryEntry } from './loadtest';
@@ -53,6 +60,12 @@ export interface HistoryItem {
   request: ApiRequest;
   response: ApiResponse;
   timestamp: Date;
+}
+
+/** Replacement request for an existing history entry. */
+export interface HistoryRequestPatch {
+  id: string;
+  request: ApiRequest;
 }
 
 export interface AppTheme {
@@ -185,9 +198,15 @@ export interface EditorSettings {
 }
 
 export interface AppState {
+  environmentBackupsProtected?: boolean;
   collections: Collection[];
   openTabs: RequestTab[];
-  history: HistoryItem[];
+  /**
+   * Newest-first request history with large bodies detached to the response
+   * body store. Main keeps it in its own file and serves it through the
+   * `history:*` channels; `store:get` never returns it.
+   */
+  history?: HistoryItem[];
   activeTabId?: string;
   selectedCollectionId?: string;
   theme: AppTheme;
@@ -276,6 +295,15 @@ export interface OAuthResult {
 }
 
 export interface IpcChannels {
+  'store:import-dotenv': () => Promise<
+    import('./variable-context').DotenvImport
+  >;
+  'store:export-dotenv': (
+    scope: Globals
+  ) => Promise<import('./variable-context').EnvironmentResult>;
+  'store:import-vault': (
+    input: import('./variable-context').VaultImport
+  ) => Promise<import('./variable-context').EnvironmentResult>;
   'store:get': () => AppState;
   'store:get-variable-context': (collectionId?: string) => VariableContext;
   'store:set': (state: Partial<AppState>) => void;
