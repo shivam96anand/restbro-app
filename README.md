@@ -115,6 +115,8 @@ override them individually.
   leave these values blank. Review literal URLs, bodies and custom fields
   before sharing. Selecting response text and using **Save selection as
   variable** creates a secret by default. The original response stays in history.
+  Hovering a secret variable keeps it masked. In OAuth 2.0, click the eye button
+  beside **Client Secret** to show or hide the resolved value.
 - **Import / Export** accepts a local `.env` file up to 2 MB with one assignment
   per line, without running shell expressions. Imports default to secret.
   File exports contain only enabled, non-secret values defined in that scope.

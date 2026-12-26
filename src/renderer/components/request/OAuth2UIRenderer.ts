@@ -58,10 +58,11 @@ export class OAuth2UIRenderer {
             <label>Client Secret <span class="required">*</span>:</label>
             <div class="password-field">
               <input type="password" data-field="clientSecret" placeholder="Client Secret" required id="oauth-client-secret">
-              <button type="button" class="eye-button" id="oauth-eye-button" title="Toggle password visibility">
+              <button type="button" class="eye-button" id="oauth-eye-button" title="Show secret">
                 ${iconHtml('eye')}
               </button>
             </div>
+            <output class="oauth-secret-preview" id="oauth-secret-preview" for="oauth-client-secret" aria-label="Resolved client secret" hidden></output>
           </div>
           <div class="oauth-field">
             <label for="oauth-client-authentication">Client Authentication</label>

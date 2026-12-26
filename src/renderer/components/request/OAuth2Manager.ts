@@ -5,6 +5,7 @@ import {
 import { VariableResolver } from './VariableResolver';
 import { UIHelpers } from './UIHelpers';
 import { OAuth2UIRenderer } from './OAuth2UIRenderer';
+import { OAuthSecretReveal } from './oauth-secret-reveal';
 import { publishAuthUpdate } from './request-auth-update';
 import { applyOAuthToken } from '../../../shared/oauth-token-config';
 import { OAuthConfig, OAuthOperationOptions } from '../../../shared/types';
@@ -24,6 +25,7 @@ export class OAuth2Manager {
   private variableResolver: VariableResolver;
   private uiHelpers: UIHelpers;
   private uiRenderer: OAuth2UIRenderer;
+  private secretReveal: OAuthSecretReveal;
   private onConfigUpdate: (config: Record<string, string>) => void;
   private currentCollectionId?: string;
   private currentRequestId?: string;
@@ -40,6 +42,15 @@ export class OAuth2Manager {
     this.variableResolver = variableResolver;
     this.uiHelpers = uiHelpers;
     this.uiRenderer = new OAuth2UIRenderer();
+    this.secretReveal = new OAuthSecretReveal(async (clientSecret) => {
+      const resolved = await this.variableResolver.resolveConfig(
+        { clientSecret },
+        this.currentCollectionId,
+        undefined,
+        this.currentRequestId
+      );
+      return resolved.clientSecret;
+    });
   }
 
   /**
@@ -57,6 +68,7 @@ export class OAuth2Manager {
     this.currentRequestId = requestId;
     this.contextVersion++;
     this.currentConfig = {};
+    this.secretReveal.clearPreview();
   }
 
   /**
@@ -70,9 +82,13 @@ export class OAuth2Manager {
       onGrantTypeChange: (grantType) =>
         this.uiRenderer.toggleGrantTypeFields(grantType),
       onAdvancedToggle: () => this.uiRenderer.toggleAdvancedOptions(),
-      onPasswordToggle: () => this.uiHelpers.togglePasswordVisibility(),
+      onPasswordToggle: () => this.secretReveal.toggle(),
       onCopyToken: () => this.uiHelpers.copyAccessToken(),
     });
+
+    authConfig
+      .querySelector('#oauth-client-secret')
+      ?.addEventListener('input', () => this.secretReveal.clearPreview());
 
     // Add input listeners to save field changes
     this.setupFieldListeners(authConfig);

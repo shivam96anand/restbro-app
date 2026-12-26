@@ -1,6 +1,6 @@
 /**
  * UIHelpers - Utility functions for UI interactions
- * Handles toast notifications, password visibility toggles, token copying, and token info display
+ * Handles toast notifications, token copying, and token info display
  */
 import { iconHtml } from '../../utils/icons';
 import { renderOAuthErrorText } from './oauth-status-text';
@@ -38,25 +38,6 @@ export class UIHelpers {
         }
       }, 300);
     }, 2000);
-  }
-
-  /**
-   * Toggles password visibility for OAuth client secret field
-   */
-  togglePasswordVisibility(): void {
-    const passwordInput = document.getElementById(
-      'oauth-client-secret'
-    ) as HTMLInputElement;
-    const eyeButton = document.getElementById(
-      'oauth-eye-button'
-    ) as HTMLButtonElement;
-
-    if (passwordInput && eyeButton) {
-      const isPassword = passwordInput.type === 'password';
-      passwordInput.type = isPassword ? 'text' : 'password';
-      eyeButton.innerHTML = iconHtml(isPassword ? 'eye-off' : 'eye');
-      eyeButton.title = isPassword ? 'Hide password' : 'Show password';
-    }
   }
 
   /**
