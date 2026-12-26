@@ -208,7 +208,7 @@ override them individually.
 - **File Operations**:
   - Open files from disk
   - Save and Save As
-  - Auto-save prompts on exit
+  - Unsaved notes are kept as drafts on quit (optional prompt in Notepad settings)
 - **Editor Features**:
   - Syntax highlighting
   - Line numbers

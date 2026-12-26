@@ -163,8 +163,8 @@ export interface NotepadSettings {
   formatOnSave: boolean;
   trimTrailingWhitespace: boolean;
   insertFinalNewline: boolean;
-  /** Show modal asking to save unsaved tabs when the app is closing. */
-  promptOnExit: boolean;
+  /** Ask about unsaved tabs on quit. When off, they are kept as drafts. */
+  askBeforeQuit: boolean;
 }
 
 export interface NotepadState {

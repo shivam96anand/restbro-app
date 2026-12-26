@@ -47,7 +47,7 @@ export class NotepadClose {
         if (pending && !(await pending)) return false;
         flushPendingContent();
         const tab = store.getState().tabs.find((t) => t.id === target);
-        if (!tab?.isDirty || (quitting && !store.getSettings().promptOnExit))
+        if (!tab?.isDirty || (quitting && !store.getSettings().askBeforeQuit))
           continue;
         if (!isNotepadActive())
           document.dispatchEvent(
@@ -72,7 +72,7 @@ export class NotepadClose {
       }
       flushPendingContent();
       if (
-        (!quitting || store.getSettings().promptOnExit) &&
+        (!quitting || store.getSettings().askBeforeQuit) &&
         store
           .getState()
           .tabs.some(

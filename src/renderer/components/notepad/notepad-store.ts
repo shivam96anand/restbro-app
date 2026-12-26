@@ -19,7 +19,19 @@ export const DEFAULT_SETTINGS: NotepadSettings = {
   formatOnSave: false,
   trimTrailingWhitespace: false,
   insertFinalNewline: false,
-  promptOnExit: true,
+  askBeforeQuit: false,
+};
+
+/**
+ * Drops `promptOnExit`, replaced by `askBeforeQuit`. It defaulted to true and
+ * was saved for everyone, so a stored true is not a choice worth carrying over.
+ */
+const normalizeSettings = (
+  saved?: Partial<NotepadSettings> & { promptOnExit?: boolean }
+): NotepadSettings => {
+  const settings = { ...DEFAULT_SETTINGS, ...saved };
+  delete settings.promptOnExit;
+  return settings;
 };
 
 const DEFAULT_STATE: NotepadState = {
@@ -89,7 +101,7 @@ export class NotepadStore {
         activeTabId: persisted.activeTabId,
         untitledCounter:
           persisted.untitledCounter || DEFAULT_STATE.untitledCounter,
-        settings: { ...DEFAULT_SETTINGS, ...(persisted.settings || {}) },
+        settings: normalizeSettings(persisted.settings),
       };
     } else {
       this.state = {

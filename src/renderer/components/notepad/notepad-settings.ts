@@ -103,7 +103,7 @@ export class SettingsMenu {
         <div class="notepad-settings-title">On Exit</div>
         <label class="notepad-settings-row">
           <span>Ask before quitting with unsaved notes</span>
-          <input type="checkbox" data-key="promptOnExit" ${settings.promptOnExit ? 'checked' : ''}>
+          <input type="checkbox" data-key="askBeforeQuit" ${settings.askBeforeQuit ? 'checked' : ''}>
         </label>
       </div>
     `;

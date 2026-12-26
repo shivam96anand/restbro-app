@@ -103,7 +103,7 @@ async function main(app, dir) {
     collections: [],
     history: [],
     openTabs: [],
-    notepad: { tabs: [], untitledCounter: 1, settings: { promptOnExit: true } },
+    notepad: { tabs: [], untitledCounter: 1, settings: { askBeforeQuit: true } },
   };
   write('database.json', JSON.stringify(db));
   const created = once(app, 'browser-window-created');
@@ -261,14 +261,14 @@ async function main(app, dir) {
         (await active()).content === 'must survive',
       kept
     );
-    await setSetting('promptOnExit', false);
+    await setSetting('askBeforeQuit', false);
     const silent = await probe(500);
     check(
       'disabling quit prompts still keeps drafts',
       silent.ok && !(await modal()) && (await active()).isDirty,
       silent
     );
-    await setSetting('promptOnExit', true);
+    await setSetting('askBeforeQuit', true);
   }
   await fresh();
   await edit('ordinary changes');
@@ -668,7 +668,7 @@ async function main(app, dir) {
   const guard = await modal();
   await dismiss();
   const decision = await quit;
-  check('N24 promptOnExit gives a dirty note a veto', guard && !decision.ok, {
+  check('N24 askBeforeQuit gives a dirty note a veto', guard && !decision.ok, {
     guard,
     decision,
   });
@@ -789,14 +789,14 @@ async function main(app, dir) {
       !win.isDestroyed() && !(await modal()),
       await result()
     );
-    await setSetting('promptOnExit', false);
+    await setSetting('askBeforeQuit', false);
     await fresh();
     await edit('last keystroke before closing');
     const closed = once(win, 'closed');
     win.close();
     await closed;
     await pause(250);
-    const persisted = JSON.parse(read('database.json')).notepad;
+    const persisted = JSON.parse(read('store/notepad.json'));
     const draft = persisted.tabs.find((t) => t.id === persisted.activeTabId);
     check(
       'a real window close immediately persists the draft to disk',

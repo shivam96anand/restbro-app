@@ -245,7 +245,7 @@ interface NotepadSettings {
   formatOnSave: boolean;
   trimTrailingWhitespace: boolean;
   insertFinalNewline: boolean;
-  promptOnExit: boolean;
+  askBeforeQuit: boolean;
 }
 
 interface NotepadState {

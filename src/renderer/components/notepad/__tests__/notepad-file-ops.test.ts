@@ -123,6 +123,40 @@ describe('saveTab', () => {
     expect(store.getActiveTab()?.content).toBe('');
   });
 
+  it('keeps drafts on quit without asking, even if an old session stored the prompt', async () => {
+    const tabs = ['first', 'second'].map((content, i) => ({
+      id: `t${i}`,
+      title: `Untitled ${i}`,
+      content,
+      isDirty: true,
+    }));
+    await store.hydrate({
+      notepad: { tabs, untitledCounter: 3, settings: { promptOnExit: true } },
+    } as any);
+    const ctx = ctxFor();
+    vi.mocked(ctx.flushPendingContent).mockImplementationOnce(() =>
+      store.updateContent('t1', 'last keystroke')
+    );
+    const modal = new DirtyModal(document.createElement('div'));
+    const prompt = vi.spyOn(modal, 'prompt').mockResolvedValue('cancel');
+    const close = new NotepadClose(ctx, modal);
+
+    expect(await close.request('quit')).toBe(true);
+    expect(prompt).not.toHaveBeenCalled();
+    expect(saveFile).not.toHaveBeenCalled();
+    const saved = vi.mocked(window.restbro.store.set).mock.lastCall![0]
+      .notepad!;
+    expect(saved.tabs.map((t) => [t.content, t.isDirty])).toEqual([
+      ['first', true],
+      ['last keystroke', true],
+    ]);
+    expect(saved.settings).not.toHaveProperty('promptOnExit');
+
+    store.updateSettings({ askBeforeQuit: true });
+    expect(await close.request('quit')).toBe(false);
+    expect(prompt).toHaveBeenCalledTimes(1);
+  });
+
   it('rechecks a freshly flushed tab and keeps it open when saving fails', async () => {
     const tab = store.createTab();
     const ctx = ctxFor();

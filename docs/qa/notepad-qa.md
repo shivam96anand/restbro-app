@@ -8,7 +8,7 @@ All 29 findings below were fixed. The production desktop replay passed 59 of 59 
 
 | Area | Verified behavior |
 | --- | --- |
-| Closing and recovery | Immediate close captures the latest keystroke. Bulk actions wait for all decisions. Cancel keeps the group open. Both window close and app quit respect Cancel. Keep draft preserves changes for the next session. |
+| Closing and recovery | Immediate close captures the latest keystroke. Bulk actions wait for all decisions. Cancel keeps the group open. Window close and app quit keep unsaved notes as drafts for the next session without asking. With **Ask before quitting with unsaved notes** enabled, both prompt and respect Cancel. |
 | Saving | A save acknowledges only the text written to disk. Repeated clicks share one operation. A canceled picker leaves the editor unchanged. External modifications and destinations in another tab are blocked. Save As to another name keeps local edits. |
 | File fidelity | The editor retains the source of opened files until the user chooses formatting or enables it on save. JSON formatting changes whitespace while keeping numeric spelling and repeated keys. XML formatting protects mixed text and rejects malformed input. BOMs, UTF-16 byte order and CRLF survive the tested file round trips. |
 | Editor and preview | Undo follows the note across tab switches. Rename uses an in-app dialog. Drops use Electron’s trusted file information. Each pane owns its preview, and old previews and editor models are released when closed. |
@@ -42,7 +42,7 @@ The baseline had 40 failed checks grouped into 29 findings and 10 passing contro
 | N16 | Click Save twice with the first picker still open | Two dialogs were requested. |
 | N17 | Enable trimming and final newline, then cancel Save As | The live editor changed even though nothing was saved. |
 | N18 | Trim and insert a final newline on a CRLF file | The output switched to LF. |
-| N24 | Trigger the quit decision with dirty notes and promptOnExit enabled | The renderer always allowed quit. |
+| N24 | Trigger the quit decision with dirty notes and askBeforeQuit enabled | The renderer always allowed quit. |
 | N25 | Close Others, Close to the Left or Close to the Right with dirty tabs | All three bypassed unsaved-edit protection. |
 | N26 | Cancel a save prompt during Close All | Later tabs were still closed. |
 | N28 | Open compact JSON and Save As without editing | Automatic formatting changed the file even with format-on-save off. |
