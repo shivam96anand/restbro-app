@@ -1,0 +1,237 @@
+// Import preview: requests and environments side by side, each with its own
+// scroll area so neither can push the other out of view.
+
+.import-dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.6);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.import-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 560px);
+  max-height: min(100%, 720px);
+  overflow: hidden;
+  background: linear-gradient(
+    180deg,
+    var(--bg-primary) 0%,
+    var(--bg-secondary) 100%
+  );
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  box-shadow:
+    0 20px 60px rgba(0, 0, 0, 0.45),
+    0 0 0 1px rgba(var(--primary-color-rgb), 0.08);
+
+  &--split {
+    width: min(100%, 880px);
+  }
+
+  &__header {
+    flex-shrink: 0;
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--border-color);
+  }
+
+  &__title {
+    margin: 0;
+    color: var(--text-primary);
+    font-size: 16px;
+    font-weight: 600;
+  }
+
+  &__subtitle {
+    margin-top: 4px;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font-size: 13px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__body {
+    display: grid;
+    flex: 1 1 auto;
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+    min-height: 0;
+    padding: 16px 20px;
+
+    &[hidden] {
+      display: none;
+    }
+  }
+
+  &--split &__body {
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  }
+
+  &__pane {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    background: rgba(var(--primary-color-rgb), 0.04);
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+  }
+
+  &__pane-header {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border-color);
+  }
+
+  &__select-all {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+  }
+
+  &__pane-title {
+    margin: 0;
+    color: var(--text-primary);
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  &__count,
+  &__meta {
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+
+  &__count {
+    white-space: nowrap;
+  }
+
+  &__list {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 6px;
+    overflow-y: auto;
+  }
+
+  &__row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 28px;
+    padding: 4px 8px 4px calc(8px + var(--level, 0) * 20px);
+    color: var(--text-primary);
+    font-size: 13px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background-color 0.12s ease;
+
+    &:hover {
+      background: rgba(var(--primary-color-rgb), 0.08);
+    }
+
+    > svg,
+    > .ui-icon {
+      flex-shrink: 0;
+    }
+  }
+
+  input[type='checkbox'] {
+    flex-shrink: 0;
+    margin: 0;
+    cursor: pointer;
+  }
+
+  &__name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__env {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  &__env-name,
+  &__meta {
+    overflow-wrap: anywhere;
+  }
+
+  &__footer {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 20px;
+    border-top: 1px solid var(--border-color);
+  }
+
+  &__status {
+    flex: 1;
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+
+  &__btn {
+    padding: 8px 16px;
+    color: var(--text-primary);
+    font-size: 13px;
+    font-weight: 500;
+    background: transparent;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    cursor: pointer;
+    transition: all 0.12s ease;
+
+    &:hover {
+      background: rgba(var(--primary-color-rgb), 0.08);
+      border-color: rgba(var(--primary-color-rgb), 0.4);
+    }
+
+    &--primary {
+      padding: 8px 24px;
+      color: white;
+      background: var(--primary-color);
+      border-color: transparent;
+
+      &:hover {
+        background: var(--primary-dark);
+        border-color: transparent;
+      }
+
+      &:disabled {
+        background: var(--primary-color);
+        cursor: not-allowed;
+        opacity: 0.5;
+      }
+    }
+  }
+
+  // Stacked: the environment pane keeps a guaranteed share of the height.
+  @media (max-width: 720px) {
+    &--split &__body {
+      grid-template-rows: minmax(0, 1fr) minmax(0, auto);
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    &--split &__pane:last-child {
+      max-height: 32vh;
+    }
+  }
+}
